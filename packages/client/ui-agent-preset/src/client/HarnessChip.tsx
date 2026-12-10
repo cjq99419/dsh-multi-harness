@@ -7,14 +7,57 @@
  */
 
 import { useState, type CSSProperties, type ReactNode } from 'react'
+import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
 
-/** Harnesses the dev build currently exposes; real drivers replace this list. */
-const HARNESSES = [
+/** User-facing harnesses available on the New Session screen. */
+export const HARNESSES = [
   { id: 'standard', label: 'Standard (DSH)' },
   { id: 'claude-code', label: 'Claude Code' },
   { id: 'codex', label: 'Codex' },
-  { id: 'echo', label: 'Echo (dev)' },
+  { id: 'antigravity', label: 'Antigravity' },
 ] as const
+
+const HARNESS_PROVIDER_LABELS: Readonly<Record<string, string>> = {
+  'harness-claude': 'Claude Code',
+  'harness-codex': 'Codex',
+  'harness-antigravity': 'Antigravity',
+}
+
+const HARNESS_PROVIDER_IDS: Readonly<Record<string, string>> = {
+  'harness-claude': 'claude-code',
+  'harness-codex': 'codex',
+  'harness-antigravity': 'antigravity',
+}
+
+/**
+ * Resolve the user-facing harness name from a session's model provider id.
+ * @param provider - Model provider recorded in the session's `modelSelection` projection.
+ * @returns The external harness display name, or `undefined` for the standard DSH loop.
+ */
+export function harnessLabelFromProvider(provider: string | undefined): string | undefined {
+  return provider === undefined ? undefined : HARNESS_PROVIDER_LABELS[provider]
+}
+
+/**
+ * Resolve the harness identifier from a session's model provider id.
+ * @param provider - Model provider recorded in the session's `modelSelection` projection.
+ * @returns The external harness id, or `undefined` for the standard DSH loop.
+ */
+export function harnessIdFromProvider(provider: string | undefined): string | undefined {
+  return provider === undefined ? undefined : HARNESS_PROVIDER_IDS[provider]
+}
+
+/**
+ * Read a valid persisted harness selection from localStorage, falling back to `'standard'`.
+ * @returns Normalized harness identifier.
+ */
+export function readStoredHarness(): string {
+  try {
+    const raw = localStorage.getItem('dsh.harness')
+    if (raw !== null && HARNESSES.some(entry => entry.id === raw)) return raw
+  } catch { /* storage unavailable in isolated test environments */ }
+  return 'standard'
+}
 
 const CHIP: CSSProperties = {
   display: 'inline-flex',
@@ -31,6 +74,12 @@ const CHIP: CSSProperties = {
 
 /** Registration-side business face of the harness chip. */
 export interface HarnessChipInjected {
+  hooks?: {
+    /** Reactive selected-harness store shared with the DSH preset chip. */
+    selectedHarness?: SnapshotStore<string>
+  }
+  /** Bound selector hook injected by the slot runtime. */
+  useSelectedHarness?: <T>(selector: (value: string) => T) => T
   /** Stage the harness for the next session and start one when a Workspace is available. */
   stage?: (harness: string) => void
   /** Start a fresh Session under the chosen harness (no-op without a Workspace). */
@@ -39,11 +88,13 @@ export interface HarnessChipInjected {
 
 /**
  * Render the harness selector for the next session.
- * @param props - injected start callback.
+ * @param props - injected harness store and start callback.
  * @returns the labeled select.
  */
-export function HarnessChip({ stage, start }: HarnessChipInjected = {}): ReactNode {
-  const [current, setCurrent] = useState<string>(() => localStorage.getItem('dsh.harness') ?? 'standard')
+export function HarnessChip({ useSelectedHarness, stage, start }: HarnessChipInjected = {}): ReactNode {
+  const [fallback, setFallback] = useState<string>(readStoredHarness)
+  const shared = useSelectedHarness?.(value => value)
+  const current = shared ?? fallback
   return (
     <label style={CHIP} title="Agent harness for the next session">
       <span style={{ color: 'var(--dsw-alias-label-secondary, inherit)' }}>Harness</span>
@@ -60,8 +111,8 @@ export function HarnessChip({ stage, start }: HarnessChipInjected = {}): ReactNo
         }}
         onChange={(event) => {
           const next = event.target.value
-          setCurrent(next)
-          localStorage.setItem('dsh.harness', next)
+          setFallback(next)
+          try { localStorage.setItem('dsh.harness', next) } catch { /* ignore storage errors */ }
           stage?.(next)
           start?.(next === 'standard' ? undefined : next)
         }}

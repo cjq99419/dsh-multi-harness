@@ -10,8 +10,9 @@ DSH native Chat UI
         ▼
 NativeHarnessAdapter
         │  HarnessDriver / HarnessEvent contract
-        ├── ClaudeCodeDriver  (Claude Agent SDK)
-        └── CodexDriver       (codex exec --json)
+        ├── ClaudeCodeDriver   (Claude Agent SDK)
+        ├── CodexDriver        (codex exec --json)
+        └── AntigravityDriver  (agy -p --output-format stream-json)
 ```
 
 The standard DSH loop remains the default `Standard (DSH)` harness. External harnesses own their
@@ -23,6 +24,7 @@ the shared layer owns session identity, persistence, transport, cancellation and
 - `packages/harness/interface` — versioned driver/session/event/kernel contracts and UI manifest.
 - `packages/harness/claude-code` — black-box Claude Agent SDK driver.
 - `packages/harness/codex` — black-box Codex CLI driver.
+- `packages/harness/antigravity` — black-box Antigravity CLI (`agy`) driver.
 - `packages/harness/kernel` — durable generic session kernel.
 - `packages/harness/standard` — DSH ACP driver for the generic harness service.
 - `packages/harness/web` — development-only generic HTTP/SSE surface, not a product entry.

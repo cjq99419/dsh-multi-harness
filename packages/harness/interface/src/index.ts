@@ -200,6 +200,8 @@ export interface HarnessApprovalRequest {
   readonly callId?: HarnessToolCallId
   readonly name: string
   readonly input: unknown
+  /** Optional human-readable prompt or explanation supplied by the driver. */
+  readonly description?: string
   readonly options: readonly HarnessApprovalOption[]
 }
 
@@ -208,6 +210,8 @@ export interface HarnessApprovalDecision {
   readonly requestId: HarnessRequestId
   /** Option id the user selected. */
   readonly optionId: string
+  /** Optional updated tool input supplied by an interactive decision (for example AskUserQuestion answers). */
+  readonly updatedInput?: Readonly<Record<string, unknown>>
 }
 
 /** One command advertised by a driver. */

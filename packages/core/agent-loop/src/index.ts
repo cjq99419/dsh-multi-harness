@@ -36,6 +36,17 @@ import { ReactLoopAgent } from './agent.ts'
 import { EchoHarnessAdapter } from './echo-harness.ts'
 import { CLAUDE_DEFAULT_MODEL, CLAUDE_LEGACY_MODEL } from './claude-harness.ts'
 import { NativeHarnessAdapter } from './native-harness-adapter.ts'
+import {
+  antigravityPermissionModeFor,
+  buildClaudeAskUserAnswers,
+  claudePermissionModeFor,
+  codexPermissionModeFor,
+  formatHarnessApprovalReason,
+  parseClaudeAskUserQuestions,
+  type BridgedUserQuestionAnswer,
+  type BridgedUserQuestionItem,
+} from './harness-permissions.ts'
+import { AntigravityDriver } from '@deepseek-ai/dsh-harness-antigravity'
 import { ClaudeCodeDriver } from '@deepseek-ai/dsh-harness-claude-code'
 import { CodexDriver } from '@deepseek-ai/dsh-harness-codex'
 import { inboxProjectionDefinition } from './inbox.ts'
@@ -341,13 +352,55 @@ export class AgentLoop extends Service implements AgentFactory {
     ctx.effect(() => ctx.agents.setFactory(this), 'agentLoop.setFactory()')
     // Multi-harness drivers are part of this fork's composition, so a harness
     // selection always resolves to a registered factory.
+    const currentPresetOf = (sessionId: string): string | undefined => {
+      const session = this.runtime.ctx.sessions.get(brandString<SessionId>(sessionId))
+      if (session === undefined) return undefined
+      const presets = this.runtime.ctx.get('permissionPresets') as
+        { current: (target: Session) => string } | undefined
+      if (presets === undefined) return undefined
+      try {
+        return presets.current(session)
+      } catch {
+        // Permission projection may not be mounted in minimal test contexts.
+        return undefined
+      }
+    }
+    let claudeAdapter: NativeHarnessAdapter
+    let codexAdapter: NativeHarnessAdapter
+    let antigravityAdapter: NativeHarnessAdapter
     {
       const adapter = new NativeHarnessAdapter(
         new ClaudeCodeDriver(),
         sessionId => this.runtime.ctx.sessions.get(sessionId as never)?.header.cwd,
-        'default',
+        sessionId => claudePermissionModeFor(currentPresetOf(sessionId)),
         async (sessionId, request) => {
           const agent = this.runtime.ctx.agents.get(brandString<SessionId>(sessionId))
+          if (request.name === 'AskUserQuestion') {
+            const parsed = parseClaudeAskUserQuestions(request.input)
+            const userQuestions = this.runtime.ctx.get('userQuestions') as
+              {
+                ask: (input: {
+                  readonly agent: Agent
+                  readonly questions: BridgedUserQuestionItem[]
+                  readonly signal?: AbortSignal
+                }) => Promise<BridgedUserQuestionAnswer>
+              } | undefined
+            if (agent === undefined || parsed === undefined || userQuestions === undefined) return 'rejected'
+            try {
+              const answer = await userQuestions.ask({
+                agent,
+                questions: parsed.items,
+                ...(request.signal === undefined ? {} : { signal: request.signal }),
+              })
+              return { kind: 'allowed-once', updatedInput: buildClaudeAskUserAnswers(parsed, answer) }
+            } catch {
+              // Aborted or cancelled interactive question denies the tool cleanly.
+              return 'rejected'
+            }
+          }
+          if (currentPresetOf(sessionId) === 'danger-full-access') {
+            return 'allowed-always'
+          }
           const approval = this.runtime.ctx.get('approval') as
             { request: (input: Record<string, unknown>) => Promise<string> } | undefined
           if (agent === undefined || approval === undefined) return 'unavailable'
@@ -355,7 +408,8 @@ export class AgentLoop extends Service implements AgentFactory {
             agent,
             toolName: request.name,
             ...(request.callId === undefined ? {} : { callId: brandString<ToolCallId>(request.callId) }),
-            reason: 'Claude Code requests permission for this tool call',
+            reason: formatHarnessApprovalReason(request),
+            ...(request.signal === undefined ? {} : { signal: request.signal }),
           }) as 'allowed-once' | 'rejected' | 'cancelled' | 'unavailable'
         },
         async (sessionId, title) => {
@@ -389,6 +443,7 @@ export class AgentLoop extends Service implements AgentFactory {
           }
         },
       )
+      claudeAdapter = adapter
       ctx.effect(() => ctx.llm.registerAdapter(['harness-claude'], adapter), 'agentLoop.claudeAdapter()')
       const claudeOptions = { provider: 'harness-claude', model: CLAUDE_DEFAULT_MODEL } as const
       // A resumed Session keeps the model it recorded; only a fresh Session, a
@@ -420,17 +475,24 @@ export class AgentLoop extends Service implements AgentFactory {
       const adapter = new NativeHarnessAdapter(
         new CodexDriver(),
         sessionId => this.runtime.ctx.sessions.get(sessionId as never)?.header.cwd,
-        'danger-full-access',
+        sessionId => codexPermissionModeFor(currentPresetOf(sessionId)),
       )
+      codexAdapter = adapter
       ctx.effect(() => ctx.llm.registerAdapter(['harness-codex'], adapter), 'agentLoop.codexAdapter()')
-      const codexOptions = { provider: 'harness-codex', model: 'gpt-5.6-luna' } as const
-      const selectCodex = (agent: Agent): void => {
-        try { agent.model.select(codexOptions) } catch { /* projection unavailable in tests */ }
+      const codexOptions = { provider: 'harness-codex', model: 'default' } as const
+      const selectCodex = (agent: Agent, force = false): void => {
+        try {
+          const current = agent.model.current()
+          if (!force && current !== undefined
+            && current.provider === codexOptions.provider
+            && current.model !== 'gpt-5.6-luna') return
+          agent.model.select(codexOptions)
+        } catch { /* projection unavailable in tests */ }
       }
       ctx.effect(() => ctx.agents.registerFactory('codex', {
         createAgent: async (ownerCtx, options) => {
           const handle = await this.createAgent(ownerCtx, { ...options, agentOptions: codexOptions })
-          selectCodex(handle.agent)
+          selectCodex(handle.agent, true)
           return handle
         },
         resume: async (ownerCtx, options) => {
@@ -441,6 +503,46 @@ export class AgentLoop extends Service implements AgentFactory {
         capabilities: { nativeContext: false, modelProvider: 'harness-codex' },
       }), 'agentLoop.codexHarness()')
     }
+    {
+      const adapter = new NativeHarnessAdapter(
+        new AntigravityDriver(),
+        sessionId => this.runtime.ctx.sessions.get(sessionId as never)?.header.cwd,
+        sessionId => antigravityPermissionModeFor(currentPresetOf(sessionId)),
+      )
+      antigravityAdapter = adapter
+      ctx.effect(() => ctx.llm.registerAdapter(['harness-antigravity'], adapter), 'agentLoop.antigravityAdapter()')
+      const antigravityOptions = { provider: 'harness-antigravity', model: 'default' } as const
+      const selectAntigravity = (agent: Agent, force = false): void => {
+        try {
+          const current = agent.model.current()
+          if (!force && current !== undefined && current.provider === antigravityOptions.provider) return
+          agent.model.select(antigravityOptions)
+        } catch { /* projection unavailable in tests */ }
+      }
+      ctx.effect(() => ctx.agents.registerFactory('antigravity', {
+        createAgent: async (ownerCtx, options) => {
+          const handle = await this.createAgent(ownerCtx, { ...options, agentOptions: antigravityOptions })
+          selectAntigravity(handle.agent, true)
+          return handle
+        },
+        resume: async (ownerCtx, options) => {
+          const handle = await this.resume(ownerCtx, { ...options, agentOptions: antigravityOptions })
+          selectAntigravity(handle.agent)
+          return handle
+        },
+        capabilities: { nativeContext: false, modelProvider: 'harness-antigravity' },
+      }), 'agentLoop.antigravityHarness()')
+    }
+    const permissionEventTypes = new Set(['permission/preset', 'sandbox/mode', 'approval/policy'])
+    ctx.on('session/event', (session, event) => {
+      const eventType: string = event.type
+      if (!permissionEventTypes.has(eventType)) return
+      const sessionId = String(session.id)
+      const preset = currentPresetOf(sessionId)
+      claudeAdapter.syncPermissionMode(sessionId, claudePermissionModeFor(preset))
+      codexAdapter.syncPermissionMode(sessionId, codexPermissionModeFor(preset))
+      antigravityAdapter.syncPermissionMode(sessionId, antigravityPermissionModeFor(preset))
+    }, { global: true })
     {
       ctx.effect(() => ctx.llm.registerAdapter(['harness-echo'], new EchoHarnessAdapter()), 'agentLoop.echoAdapter()')
       const echoOptions = { provider: 'harness-echo', model: 'echo' } as const

@@ -50,7 +50,8 @@
     "zod": "4.6.6",
     "@deepseek-ai/dsh-harness-interface": "workspace:*",
     "@deepseek-ai/dsh-harness-claude-code": "workspace:*",
-    "@deepseek-ai/dsh-harness-codex": "workspace:*"
+    "@deepseek-ai/dsh-harness-codex": "workspace:*",
+    "@deepseek-ai/dsh-harness-antigravity": "workspace:*"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "workspace:~",

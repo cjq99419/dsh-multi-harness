@@ -199,6 +199,10 @@ export class ReactLoopAgent implements Agent {
   }
 
   inject(input: UserMessage): void {
+    // External harnesses own their prompt, sandbox, and policy context; DSH-internal
+    // notices (such as approval policy transitions) must not queue a spurious extra step.
+    const sourceKind: string = input.source.kind
+    if (!this.nativeContext && sourceKind !== 'user' && sourceKind !== 'schedule') return
     this.send(input, 'next-step', false)
   }
 

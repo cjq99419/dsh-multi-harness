@@ -26,13 +26,23 @@ export interface NativeApprovalRequest {
   readonly name: string
   readonly callId?: string
   readonly input: unknown
+  readonly description?: string
+  readonly signal?: AbortSignal
   readonly options: readonly { readonly id: string; readonly label: string; readonly kind?: 'allow' | 'deny' | 'allow-always' }[]
 }
+
+export type NativeApprovalOutcome =
+  | 'allowed-once'
+  | 'allowed-always'
+  | 'rejected'
+  | 'cancelled'
+  | 'unavailable'
+  | { readonly kind: 'allowed-once'; readonly updatedInput?: Readonly<Record<string, unknown>> }
 
 export type NativeApprovalBridge = (
   sessionId: string,
   request: NativeApprovalRequest,
-) => Promise<'allowed-once' | 'rejected' | 'cancelled' | 'unavailable'>
+) => Promise<NativeApprovalOutcome>
 
 import type {
   HarnessDriver,
@@ -73,12 +83,26 @@ export class NativeHarnessAdapter extends LlmAdapter {
   constructor(
     private readonly driver: HarnessDriver,
     private readonly cwdOf: (sessionId: string) => string | undefined,
-    private readonly permissionMode: string,
+    private readonly permissionModeOf: string | ((sessionId: string) => string),
     private readonly approval?: NativeApprovalBridge,
     private readonly onTitle?: (sessionId: string, title: string) => Promise<void>,
-    private readonly onCommands?: (sessionId: string, commands: readonly { readonly name: string; readonly description?: string }[]) => Promise<void>,
+    private readonly onCommands?: (
+      sessionId: string,
+      commands: readonly { readonly name: string; readonly description?: string }[],
+    ) => Promise<void>,
   ) {
     super()
+  }
+
+  private resolvePermissionMode(sessionId: string): string {
+    return typeof this.permissionModeOf === 'function' ? this.permissionModeOf(sessionId) : this.permissionModeOf
+  }
+
+  /** Synchronize a live session's permission mode after a host preset change. */
+  syncPermissionMode(sessionId: string, mode: string): void {
+    const existing = this.sessions.get(sessionId)
+    if (existing === undefined || existing.state.permissionMode === mode) return
+    void existing.setPermissionMode(mode).catch(() => { /* session closed or mode unsupported */ })
   }
 
   override providerInfo(provider: string): LlmProviderInfo {
@@ -117,7 +141,7 @@ export class NativeHarnessAdapter extends LlmAdapter {
 
   private async models(): Promise<HarnessModelCatalog> {
     if (this.catalog !== undefined) return this.catalog
-    this.catalogInflight ??= this.driver.models().then(catalog => {
+    this.catalogInflight ??= this.driver.models().then((catalog) => {
       this.catalog = catalog
       return catalog
     }).finally(() => { this.catalogInflight = undefined })
@@ -148,19 +172,39 @@ export class NativeHarnessAdapter extends LlmAdapter {
     model: string,
     signal: AbortSignal | undefined,
   ): Promise<HarnessSession> {
+    const permissionMode = this.resolvePermissionMode(sessionId)
     const existing = this.sessions.get(sessionId)
-    if (existing !== undefined) return existing
+    if (existing !== undefined) {
+      if (existing.state.permissionMode !== permissionMode) {
+        await existing.setPermissionMode(permissionMode)
+      }
+      if (existing.state.model?.model !== model) {
+        await existing.selectModel({ model })
+      }
+      return existing
+    }
     const state = await this.loadState(provider, sessionId)
     const selection = { model }
     let session: HarnessSession
+    const createInput = {
+      cwd: this.cwdOf(sessionId) ?? process.cwd(),
+      model: selection,
+      permissionMode,
+      ...(signal === undefined ? {} : { signal }),
+    }
     if (state !== undefined) {
       try {
-        session = await this.driver.resume({ state, model: selection, permissionMode: this.permissionMode, ...(signal === undefined ? {} : { signal }) })
+        session = await this.driver.resume({
+          state,
+          model: selection,
+          permissionMode,
+          ...(signal === undefined ? {} : { signal }),
+        })
       } catch {
-        session = await this.driver.create({ cwd: this.cwdOf(sessionId) ?? process.cwd(), model: selection, permissionMode: this.permissionMode, ...(signal === undefined ? {} : { signal }) })
+        session = await this.driver.create(createInput)
       }
     } else {
-      session = await this.driver.create({ cwd: this.cwdOf(sessionId) ?? process.cwd(), model: selection, permissionMode: this.permissionMode, ...(signal === undefined ? {} : { signal }) })
+      session = await this.driver.create(createInput)
     }
     this.sessions.set(sessionId, session)
     await this.saveState(provider, sessionId, session.state)
@@ -247,12 +291,27 @@ export class NativeHarnessAdapter extends LlmAdapter {
               name: event.name,
               ...(event.callId === undefined ? {} : { callId: String(event.callId) }),
               input: event.input,
+              ...(event.description === undefined ? {} : { description: event.description }),
+              ...(options.signal === undefined ? {} : { signal: options.signal }),
               options: event.options,
             })
-          const wantAllow = outcome === 'allowed-once'
-          const option = event.options.find(candidate => candidate.kind === (wantAllow ? 'allow' : 'deny') || (wantAllow && candidate.kind === 'allow-always'))
-            ?? event.options.find(candidate => candidate.kind === 'deny')
-          if (option !== undefined) await session.approve({ requestId: event.requestId, optionId: option.id })
+          const updatedInput = typeof outcome === 'object' ? outcome.updatedInput : undefined
+          const wantAlways = outcome === 'allowed-always'
+          const wantAllow = wantAlways || outcome === 'allowed-once' || (typeof outcome === 'object' && outcome.kind === 'allowed-once')
+          const option = wantAlways
+            ? event.options.find(candidate => candidate.kind === 'allow-always')
+              ?? event.options.find(candidate => candidate.kind === 'allow')
+            : wantAllow
+              ? event.options.find(candidate => candidate.kind === 'allow')
+                ?? event.options.find(candidate => candidate.kind === 'allow-always')
+              : event.options.find(candidate => candidate.kind === 'deny')
+          if (option !== undefined) {
+            await session.approve({
+              requestId: event.requestId,
+              optionId: option.id,
+              ...(updatedInput === undefined ? {} : { updatedInput }),
+            })
+          }
         } else if (event.type === 'error') {
           throw new Error(event.message)
         }

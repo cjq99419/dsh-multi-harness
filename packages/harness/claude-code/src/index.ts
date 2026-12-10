@@ -62,7 +62,7 @@ const CAPABILITIES: HarnessCapabilities = {
   reasoning: true,
   usage: true,
   resume: true,
-  partialMessages: false,
+  partialMessages: true,
   mcp: false,
   subagents: false,
 }
@@ -79,11 +79,21 @@ function findClaude(): string | undefined {
   return undefined
 }
 
+const CLAUDE_PASSTHROUGH_ENV = new Set([
+  'HOME', 'PATH', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'LANG', 'LC_ALL', 'TERM', 'COLORTERM',
+  'CLAUDE_CONFIG_DIR', 'SSH_AUTH_SOCK', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME',
+  'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
+  'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy',
+  'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
+])
+
 function claudeEnv(): Record<string, string> {
   const env: Record<string, string> = {}
-  for (const name of ['HOME', 'PATH', 'USER', 'SHELL', 'TMPDIR', 'LANG', 'LC_ALL', 'TERM', 'CLAUDE_CONFIG_DIR']) {
-    const value = process.env[name]
-    if (value !== undefined && value !== '') env[name] = value
+  for (const [name, value] of Object.entries(process.env)) {
+    if (value === undefined || value === '') continue
+    if (CLAUDE_PASSTHROUGH_ENV.has(name) || name.startsWith('ANTHROPIC_') || name.startsWith('CLAUDE_CODE_')) {
+      env[name] = value
+    }
   }
   return env
 }
@@ -143,7 +153,9 @@ class EventQueue<T> implements AsyncIterable<T> {
   close(): void {
     if (this.closed) return
     this.closed = true
-    while (this.waiters.length > 0) this.waiters.shift()!({ value: undefined, done: true })
+    for (let waiter = this.waiters.shift(); waiter !== undefined; waiter = this.waiters.shift()) {
+      waiter({ value: undefined, done: true })
+    }
   }
 
   [Symbol.asyncIterator](): AsyncIterator<T> {
@@ -158,9 +170,30 @@ class EventQueue<T> implements AsyncIterable<T> {
   }
 }
 
+interface ApprovalResolution {
+  readonly optionId: string
+  readonly updatedInput?: Readonly<Record<string, unknown>>
+}
+
 interface PendingApproval {
   readonly options: readonly HarnessApprovalOption[]
-  readonly resolve: (optionId: string) => void
+  readonly resolve: (resolution: ApprovalResolution) => void
+}
+
+function approvalDescription(options: {
+  readonly title?: string
+  readonly decisionReason?: string
+  readonly description?: string
+  readonly blockedPath?: string
+}): string | undefined {
+  const parts: string[] = []
+  const primary = options.title ?? options.decisionReason ?? options.description
+  if (primary !== undefined && primary.trim() !== '') parts.push(primary.trim())
+  const blocked = options.blockedPath?.trim()
+  if (blocked !== undefined && blocked !== '' && !parts.some(part => part.includes(blocked))) {
+    parts.push(blocked)
+  }
+  return parts.length === 0 ? undefined : parts.join(' — ')
 }
 
 function eventOf<T extends HarnessEvent['type']>(
@@ -218,6 +251,12 @@ class ClaudeCodeSession implements HarnessSession {
     this.queue = queue
     const abort = new AbortController()
     this.abort = abort
+    const onInputAbort = (): void => { void this.interrupt() }
+    if (input.signal?.aborted) {
+      abort.abort(input.signal.reason ?? new Error('interrupted'))
+    } else {
+      input.signal?.addEventListener('abort', onInputAbort, { once: true })
+    }
     queue.push(eventOf('session/opened', { state: this.current }))
     if (!this.titled) {
       this.titled = true
@@ -232,6 +271,7 @@ class ClaudeCodeSession implements HarnessSession {
         error: error instanceof Error ? error.message : String(error),
       }))
     }).finally(() => {
+      input.signal?.removeEventListener('abort', onInputAbort)
       this.running = false
       this.abort = undefined
       this.queue = undefined
@@ -250,7 +290,10 @@ class ClaudeCodeSession implements HarnessSession {
       requestId: decision.requestId,
       optionId: decision.optionId,
     }))
-    pending.resolve(decision.optionId)
+    pending.resolve({
+      optionId: decision.optionId,
+      ...(decision.updatedInput === undefined ? {} : { updatedInput: decision.updatedInput }),
+    })
   }
 
   async selectModel(selection: HarnessModelSelection): Promise<void> {
@@ -259,15 +302,15 @@ class ClaudeCodeSession implements HarnessSession {
   }
 
   async setPermissionMode(mode: string): Promise<void> {
-    if (this.running) throw new Error('cannot change permission mode during a running turn')
     this.current = { ...this.current, permissionMode: mode }
+    this.queue?.push(eventOf('session/state', { state: this.current }))
   }
 
   async interrupt(): Promise<void> {
     this.abort?.abort(new Error('interrupted'))
     for (const [requestId, pending] of this.pending) {
       this.pending.delete(requestId)
-      pending.resolve('deny')
+      pending.resolve({ optionId: 'deny' })
     }
   }
 
@@ -289,37 +332,57 @@ class ClaudeCodeSession implements HarnessSession {
     const permissionMode = this.current.permissionMode ?? 'default'
     const canUseTool: CanUseTool = async (toolName, input, options) => {
       if (options.signal.aborted) return { behavior: 'deny', message: 'aborted' }
+      if (this.current.permissionMode === 'bypassPermissions' && toolName !== 'AskUserQuestion') {
+        return { behavior: 'allow', updatedInput: input }
+      }
       const requestId = `approval-${randomUUID()}`
+      const hasSuggestions = options.suggestions !== undefined && options.suggestions.length > 0 && toolName !== 'AskUserQuestion'
       const choices: readonly HarnessApprovalOption[] = [
         { id: 'allow', label: '允许', kind: 'allow' },
+        ...(hasSuggestions ? [{ id: 'allow-always', label: '总是允许', kind: 'allow-always' as const }] : []),
         { id: 'deny', label: '拒绝', kind: 'deny' },
       ]
-      const decision = await new Promise<string>((resolve) => {
-        this.pending.set(requestId, { options: choices, resolve })
+      const description = approvalDescription(options)
+      const resolution = await new Promise<ApprovalResolution>((resolve) => {
+        const settle = (value: ApprovalResolution): void => {
+          options.signal.removeEventListener('abort', onAbort)
+          this.pending.delete(requestId)
+          resolve(value)
+        }
+        const onAbort = (): void => { settle({ optionId: 'deny' }) }
+        options.signal.addEventListener('abort', onAbort, { once: true })
+        this.pending.set(requestId, { options: choices, resolve: settle })
         const request: HarnessApprovalRequest = {
           type: 'approval-request',
           protocolVersion: HARNESS_PROTOCOL_VERSION,
           time: Date.now(),
           requestId,
           turnId,
+          callId: options.toolUseID as HarnessToolCallId,
           name: toolName,
           input,
+          ...(description === undefined ? {} : { description }),
           options: choices,
         }
         queue.push(request)
       })
-      if (decision === 'deny') return { behavior: 'deny', message: 'Denied by user' }
-      return { behavior: 'allow', updatedInput: input }
+      if (resolution.optionId === 'deny') return { behavior: 'deny', message: 'Denied by user' }
+      const updatedInput = resolution.updatedInput !== undefined ? { ...resolution.updatedInput } : input
+      if (resolution.optionId === 'allow-always' && options.suggestions !== undefined && options.suggestions.length > 0) {
+        return { behavior: 'allow', updatedInput, updatedPermissions: options.suggestions }
+      }
+      return { behavior: 'allow', updatedInput }
     }
 
+    const selectedModel = modelOption(this.current.model)
     const active = query({
       prompt,
       options: {
         cwd: this.current.cwd,
-        ...(modelOption(this.current.model) === undefined ? {} : { model: modelOption(this.current.model)! }),
+        ...(selectedModel === undefined ? {} : { model: selectedModel }),
         permissionMode: permissionMode as never,
         ...(permissionMode === 'bypassPermissions' ? { allowDangerouslySkipPermissions: true } : {}),
-        includePartialMessages: false,
+        includePartialMessages: true,
         persistSession: true,
         ...(this.executable === undefined ? {} : { pathToClaudeCodeExecutable: this.executable }),
         env: claudeEnv(),
@@ -332,9 +395,25 @@ class ClaudeCodeSession implements HarnessSession {
     let text = ''
     let reasoning = ''
     let sawText = false
+    let streamedTextInRound = false
+    let streamedReasoningInRound = false
     try {
       for await (const message of active as AsyncIterable<SDKMessage>) {
         if ('parent_tool_use_id' in message && message.parent_tool_use_id !== null) continue
+        if (message.type === 'stream_event') {
+          const event = message.event
+          if (event.type === 'content_block_delta') {
+            if (event.delta.type === 'text_delta' && event.delta.text !== '') {
+              streamedTextInRound = true
+              sawText = true
+              queue.push(eventOf('message/delta', { turnId, messageId: `message-${turnId}`, block: 'text', delta: event.delta.text }))
+            } else if (event.delta.type === 'thinking_delta' && event.delta.thinking !== '') {
+              streamedReasoningInRound = true
+              queue.push(eventOf('message/delta', { turnId, messageId: `message-${turnId}`, block: 'reasoning', delta: event.delta.thinking }))
+            }
+          }
+          continue
+        }
         if (message.type === 'system' && message.subtype === 'init') {
           if (message.slash_commands.length > 0) {
             queue.push(eventOf('commands', {
@@ -353,8 +432,14 @@ class ClaudeCodeSession implements HarnessSession {
             if (block.type === 'text' && block.text !== '') {
               text += block.text
               sawText = true
+              if (!streamedTextInRound) {
+                queue.push(eventOf('message/delta', { turnId, messageId: `message-${turnId}`, block: 'text', delta: block.text }))
+              }
             } else if (block.type === 'thinking' && block.thinking !== '') {
               reasoning += block.thinking
+              if (!streamedReasoningInRound) {
+                queue.push(eventOf('message/delta', { turnId, messageId: `message-${turnId}`, block: 'reasoning', delta: block.thinking }))
+              }
             } else if (block.type === 'tool_use') {
               queue.push(eventOf('tool/call', {
                 turnId,
@@ -364,6 +449,8 @@ class ClaudeCodeSession implements HarnessSession {
               }))
             }
           }
+          streamedTextInRound = false
+          streamedReasoningInRound = false
           continue
         }
         if (message.type === 'user') {
@@ -434,6 +521,7 @@ export class ClaudeCodeDriver implements HarnessDriver {
       { id: 'acceptEdits', name: 'Accept edits', description: 'Auto-approve file edits' },
       { id: 'plan', name: 'Plan', description: 'Plan without executing tools' },
       { id: 'dontAsk', name: 'Do not ask', description: 'Use Claude Code rules without prompts' },
+      { id: 'auto', name: 'Auto', description: 'Use Claude Code auto-mode classifier' },
       { id: 'bypassPermissions', name: 'Bypass permissions', description: 'Run every tool without asking' },
     ]
   }

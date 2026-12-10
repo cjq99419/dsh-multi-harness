@@ -20,6 +20,7 @@
 // Type-only: pulls the Session Controller service merge (ctx.sessions).
 import type { SessionBinding } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { WeakMapWithValues } from '@deepseek-ai/dsh-util-values'
 // Type-only: pulls the locale plugin's Context merge (ctx.locale).
 import type {} from '@deepseek-ai/dsh-client-locale/client'
@@ -37,7 +38,7 @@ import { AgentPresetLabel } from './AgentPresetLabel.tsx'
 import { CreatePluginMenuItem } from './CreatePluginMenuItem.tsx'
 import type { AgentPresetLabelInjected } from './AgentPresetLabel.tsx'
 import { AgentPresetSeat } from './AgentPresetSeat.tsx'
-import { HarnessChip } from './HarnessChip.tsx'
+import { HarnessChip, readStoredHarness } from './HarnessChip.tsx'
 import type { AgentPresetSeatInjected } from './AgentPresetSeat.tsx'
 import { AgentPresetSection } from './AgentPresetSection.tsx'
 import type { AgentPresetSectionInjected } from './AgentPresetSection.tsx'
@@ -183,11 +184,12 @@ export function apply(ctx: ClientContext): void {
   // render and simply hides the button while no flow exists.
   let creatorDraft: (() => void) | undefined
   ctx.inject(['slots', 'conversation', 'sessions', 'uiWorkspace'], (scope: ClientContext) => {
+    const selectedHarness = createSnapshotStore<string>(readStoredHarness())
     const seatInjected = (sessionId: SessionId | undefined): AgentPresetSeatInjected => {
       const binding = sessionId === undefined ? undefined : ctx.sessions.binding(sessionId)
       const seat = binding === undefined ? unboundSeat : seatFor(binding)
       return {
-        hooks: { agentPresetSeat: seat.store, developerTools: ctx.configForms.developerTools.enabled },
+        hooks: { agentPresetSeat: seat.store, developerTools: ctx.configForms.developerTools.enabled, selectedHarness },
         load: () => seat.load(),
         select: async (id: string) => {
           const state = seat.store.getSnapshot()
@@ -215,6 +217,8 @@ export function apply(ctx: ClientContext): void {
     })
 
     const startCreatorDraft = () => {
+      selectedHarness.set('standard')
+      try { localStorage.setItem('dsh.harness', 'standard') } catch { /* ignore storage errors */ }
       // The Host composes the reused draft or new Session; the stage only drives the chip's display and introduction.
       // Navigation opens another blank when the main blank lists a different preset, so that blank is not staged.
       const listed = mainBlank()?.projectionValues?.agentPreset
@@ -232,8 +236,10 @@ export function apply(ctx: ClientContext): void {
       const harnessChip = scope.slots.register({
         name: 'conversation.hero.harness',
         inject: () => ({
+          hooks: { selectedHarness },
           stage: (nextHarness: string): void => {
-            localStorage.setItem('dsh.harness', nextHarness)
+            selectedHarness.set(nextHarness)
+            try { localStorage.setItem('dsh.harness', nextHarness) } catch { /* ignore storage errors */ }
           },
           start: (nextHarness: string | undefined): void => {
             scope.uiWorkspace.startSession(undefined, { ...(nextHarness === undefined ? {} : { harness: nextHarness }) })

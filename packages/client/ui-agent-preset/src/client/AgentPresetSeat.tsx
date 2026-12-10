@@ -22,6 +22,7 @@ import {
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { AgentPresetSeatState } from './seat-store.ts'
 import { presetDisplayText } from './locales.ts'
+import { harnessIdFromProvider } from './HarnessChip.tsx'
 import { requiresCodingTools } from './settings-store.ts'
 import css from './AgentPresetSeat.module.css'
 
@@ -32,6 +33,8 @@ export interface AgentPresetSeatInjected {
     developerTools: ObservableSnapshot<boolean>
     /** Seat snapshot bound by the renderer as useAgentPresetSeat. */
     agentPresetSeat: SnapshotStore<AgentPresetSeatState>
+    /** Selected harness for the New Session screen; external harnesses hide DSH presets. */
+    selectedHarness?: SnapshotStore<string>
   }
   /** Read the roster when the chip first renders. */
   load: () => Promise<void>
@@ -79,10 +82,28 @@ export type AgentPresetSeatProps =
  * @returns The chip and any pending selection refusal, or null outside the main view.
  */
 export function AgentPresetSeat({
-  sessionId, useSessionRetainInfo, load, select, dismissRefusal, introduced, useAgentPresetSeat, useDeveloperTools, t,
+  sessionId,
+  useSessions,
+  useSessionRetainInfo,
+  load,
+  select,
+  dismissRefusal,
+  introduced,
+  useAgentPresetSeat,
+  useDeveloperTools,
+  useSelectedHarness,
+  t,
 }: AgentPresetSeatProps) {
   const developerTools = useDeveloperTools(value => value)
   const state = useAgentPresetSeat(snapshot => snapshot)
+  const selectedHarness = useSelectedHarness?.(value => value) ?? 'standard'
+  const sessionHarness = useSessions?.((sessions) => {
+    if (sessionId === undefined) return undefined
+    const modelSelection = sessions.byId[sessionId]?.projectionValues?.modelSelection as
+      { readonly next?: { readonly provider?: string } | null; readonly lastUsed?: { readonly provider?: string } | null } | undefined
+    return harnessIdFromProvider(modelSelection?.next?.provider ?? modelSelection?.lastUsed?.provider)
+  })
+  const externalHarness = (sessionHarness ?? selectedHarness) !== 'standard'
   const main = useSessionRetainInfo(info => sessionId === undefined
     || (info?.retainedBy.mainView ?? 0) > 0)
   const [open, setOpen] = useState(false)
@@ -136,8 +157,8 @@ export function AgentPresetSeat({
     return () => { window.clearTimeout(done) }
   }, [state.introduce, ready, label, introduced])
 
-  // A refused initial composition still needs its Toast when there is no chip to show.
-  if (!main) return null
+  // External harnesses own their prompt/tools and ignore DSH presets.
+  if (!main || externalHarness) return null
 
   // One wrapper span: the chip is a flex row with a gap, so loose character
   // spans would each pick up the gap between them.
