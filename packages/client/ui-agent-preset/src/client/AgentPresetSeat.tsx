@@ -99,9 +99,13 @@ export function AgentPresetSeat({
   const selectedHarness = useSelectedHarness?.(value => value) ?? 'standard'
   const sessionHarness = useSessions?.((sessions) => {
     if (sessionId === undefined) return undefined
-    const modelSelection = sessions.byId[sessionId]?.projectionValues?.modelSelection as
+    const entry = sessions.byId[sessionId]
+    if (entry === undefined) return undefined
+    const modelSelection = entry.projectionValues?.modelSelection as
       { readonly next?: { readonly provider?: string } | null; readonly lastUsed?: { readonly provider?: string } | null } | undefined
-    return harnessIdFromProvider(modelSelection?.next?.provider ?? modelSelection?.lastUsed?.provider)
+    const external = harnessIdFromProvider(modelSelection?.next?.provider ?? modelSelection?.lastUsed?.provider)
+    if (external !== undefined) return external
+    return entry.projectionValues !== undefined ? 'standard' : undefined
   })
   const externalHarness = (sessionHarness ?? selectedHarness) !== 'standard'
   const main = useSessionRetainInfo(info => sessionId === undefined

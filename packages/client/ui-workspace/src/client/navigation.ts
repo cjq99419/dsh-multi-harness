@@ -166,6 +166,16 @@ export class DirectoryBrowseError extends Error {
   }
 }
 
+function stagedExternalHarness(agentPreset: string | undefined): string | undefined {
+  if (agentPreset === 'cordis') return undefined
+  try {
+    const staged = typeof localStorage === 'undefined' ? null : localStorage.getItem('dsh.harness')
+    return staged !== null && staged !== '' && staged !== 'standard' ? staged : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /** Implements Workspace archive and directory UI operations. */
 class UiWorkspaceService extends Service implements UiWorkspace {
   /** The latest in-flight connection per Workspace; a request joins it only when both name the same preset. */
@@ -318,7 +328,11 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     beforeOpen?: (sessionId: SessionId) => void,
     options: Pick<StartSessionOptions, 'agentPreset' | 'harness'> = {},
   ): Promise<void> {
-    return this.openWorkspaceSession(workspaceId, beforeOpen, options)
+    const resolvedHarness = options.harness ?? stagedExternalHarness(options.agentPreset)
+    return this.openWorkspaceSession(workspaceId, beforeOpen, {
+      ...options,
+      ...(resolvedHarness === undefined ? {} : { harness: resolvedHarness }),
+    })
   }
 
   private async openWorkspaceSession(

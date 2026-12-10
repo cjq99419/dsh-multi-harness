@@ -8,6 +8,7 @@
 
 import { useState, type CSSProperties, type ReactNode } from 'react'
 import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 
 /** User-facing harnesses available on the New Session screen. */
 export const HARNESSES = [
@@ -74,6 +75,12 @@ const CHIP: CSSProperties = {
 
 /** Registration-side business face of the harness chip. */
 export interface HarnessChipInjected {
+  /** Active session id supplied by the `session-maybe` slot runtime, if bound. */
+  sessionId?: SessionId
+  /** Session list selector hook supplied by the slot runtime, if bound. */
+  useSessions?: <T>(selector: (state: {
+    readonly byId: Readonly<Record<string, { readonly projectionValues?: Readonly<Record<string, unknown>> } | undefined>>
+  }) => T) => T
   hooks?: {
     /** Reactive selected-harness store shared with the DSH preset chip. */
     selectedHarness?: SnapshotStore<string>
@@ -91,10 +98,21 @@ export interface HarnessChipInjected {
  * @param props - injected harness store and start callback.
  * @returns the labeled select.
  */
-export function HarnessChip({ useSelectedHarness, stage, start }: HarnessChipInjected = {}): ReactNode {
+export function HarnessChip({ sessionId, useSessions, useSelectedHarness, stage, start }: HarnessChipInjected = {}): ReactNode {
   const [fallback, setFallback] = useState<string>(readStoredHarness)
   const shared = useSelectedHarness?.(value => value)
-  const current = shared ?? fallback
+  const sessionHarness = useSessions?.((sessions) => {
+    if (sessionId === undefined) return undefined
+    const entry = sessions.byId[sessionId]
+    if (entry === undefined) return undefined
+    const modelSelection = entry.projectionValues?.modelSelection as
+      { readonly next?: { readonly provider?: string } | null; readonly lastUsed?: { readonly provider?: string } | null } | undefined
+    const provider = modelSelection?.next?.provider ?? modelSelection?.lastUsed?.provider
+    const external = harnessIdFromProvider(provider)
+    if (external !== undefined) return external
+    return entry.projectionValues !== undefined ? 'standard' : undefined
+  })
+  const current = sessionHarness ?? shared ?? fallback
   return (
     <label style={CHIP} title="Agent harness for the next session">
       <span style={{ color: 'var(--dsw-alias-label-secondary, inherit)' }}>Harness</span>
