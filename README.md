@@ -1,3 +1,6 @@
+> **Multi-harness fork:** this repository adds the independent Claude Code / Codex drivers and
+> DSH native UI bridge described in [MULTI_HARNESS.md](MULTI_HARNESS.md).
+
 # DeepSeek Harness
 
 English | [中文](README.zh.md)

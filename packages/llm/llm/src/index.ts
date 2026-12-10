@@ -10,6 +10,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { deepFreeze } from '@deepseek-ai/dsh-util-values'
 import type {
+  ExternalToolOutcome,
   GenerateOptions,
   RequestMessage,
   LlmConfigurableProvider,
@@ -161,6 +162,8 @@ export interface PreparedLlmCall {
   readonly systemPromptUpdate?: SystemPromptUpdate
   /** Exact model tool update mode captured with the adapter dispatch generation. */
   readonly toolUpdate?: ToolUpdate
+  /** Tool execution owner captured with the adapter dispatch generation. */
+  readonly toolExecution?: 'adapter'
   /** Config fields materialized by the captured adapter rather than proposed by the caller. */
   readonly adapterDefaults: LlmCallConfigAdapterDefaults
   /**
@@ -274,6 +277,19 @@ export abstract class LlmAdapter {
       model: await this.resolveModel(provider, model, signal),
       stream: options => this.stream(options),
     }
+  }
+
+  /**
+   * Take the outcomes of model-requested tool calls this adapter executed
+   * during its last dispatch for one Session. Only routes that declare
+   * `toolExecution: 'adapter'` implement this; the harness records the
+   * outcomes as durable tool events instead of running its own executor.
+   * @param _provider - registered provider route.
+   * @param _sessionId - Session whose outcomes are collected.
+   * @returns detached outcomes in execution order.
+   */
+  takeExternalToolResults(_provider: string, _sessionId: string | undefined): readonly ExternalToolOutcome[] {
+    return []
   }
 
   /**
@@ -747,6 +763,18 @@ export class LlmRuntime extends TypertRemoteService {
     return this.resolveModelInfoFor(this.registration(provider), model, signal)
   }
 
+  /**
+   * Take the outcomes of tool calls an adapter executed itself during its last
+   * dispatch for one Session. Routes that do not own tool execution return an
+   * empty list.
+   * @param provider - registered provider route.
+   * @param sessionId - Session whose outcomes are collected.
+   * @returns detached outcomes in execution order.
+   */
+  takeExternalToolResults(provider: string, sessionId: string | undefined): readonly ExternalToolOutcome[] {
+    return this.registration(provider).adapter.takeExternalToolResults(provider, sessionId)
+  }
+
   private async resolveModelInfoFor(
     registration: AdapterRegistration,
     model: string,
@@ -803,6 +831,13 @@ export class LlmRuntime extends TypertRemoteService {
         'INVALID_MODEL_INFO',
       )
     }
+    const toolExecution: string | undefined = resolved.toolExecution
+    if (toolExecution !== undefined && toolExecution !== 'adapter') {
+      throw new LlmError(
+        `adapter returned invalid tool execution mode for provider "${provider}" model "${model}"`,
+        'INVALID_MODEL_INFO',
+      )
+    }
     const defaultMaxTokens = resolved.defaultMaxTokens
     if (defaultMaxTokens !== undefined
       && (!Number.isSafeInteger(defaultMaxTokens) || defaultMaxTokens <= 0)) {
@@ -821,6 +856,7 @@ export class LlmRuntime extends TypertRemoteService {
       ...defaultMaxTokens === undefined ? {} : { defaultMaxTokens },
       ...resolved.systemPromptUpdate === undefined ? {} : { systemPromptUpdate: resolved.systemPromptUpdate },
       ...resolved.toolUpdate === undefined ? {} : { toolUpdate: resolved.toolUpdate },
+      ...toolExecution === undefined ? {} : { toolExecution },
     }
     const reasoning = resolved.reasoning
     if (reasoning === undefined) return info
@@ -978,6 +1014,7 @@ export class LlmRuntime extends TypertRemoteService {
         : { inputModalities: Object.freeze([...modelInfo.inputModalities]) },
       ...modelInfo.systemPromptUpdate === undefined ? {} : { systemPromptUpdate: modelInfo.systemPromptUpdate },
       ...modelInfo.toolUpdate === undefined ? {} : { toolUpdate: modelInfo.toolUpdate },
+      ...modelInfo.toolExecution === undefined ? {} : { toolExecution: modelInfo.toolExecution },
       stream: (options: GenerateOptions): AsyncIterable<StreamChunk> => {
         if (dispatched) {
           throw new LlmError('a prepared LLM call can only be dispatched once', 'INVALID_PREPARED_CALL')

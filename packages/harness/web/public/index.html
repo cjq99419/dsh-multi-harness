@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DSH Harness</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">DS</div>
+        <div>
+          <div class="brand-title">DSH Harness</div>
+          <div class="brand-sub">generic harness frontend</div>
+        </div>
+      </div>
+      <div class="new-session">
+        <label class="field-label" for="driver">Harness</label>
+        <select id="driver"></select>
+        <label class="field-label" for="cwd">工作目录</label>
+        <input id="cwd" value="/tmp" placeholder="/path/to/workspace" spellcheck="false">
+        <button id="create" class="primary">新建会话</button>
+      </div>
+      <div class="list-label">会话</div>
+      <div id="sessions" class="sessions"></div>
+    </aside>
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <div id="title" class="title">选择一个会话</div>
+          <div id="subtitle" class="subtitle">Claude Code · harness driver</div>
+        </div>
+        <div id="status" class="status">idle</div>
+      </header>
+      <section id="empty" class="empty">
+        <div class="empty-mark">DS</div>
+        <h1>Harness 前端</h1>
+        <p>DSH 只负责会话壳和事件渲染。模型、上下文、工具、审批、权限全部由 harness driver 拥有。</p>
+      </section>
+      <section id="transcript" class="transcript" hidden></section>
+      <footer class="composer">
+        <div class="controls">
+          <select id="model" class="mini"></select>
+          <select id="permission" class="mini"></select>
+          <select id="commands" class="mini" hidden></select>
+        </div>
+        <textarea id="input" rows="1" placeholder="给 Claude Code 发送任务，Enter 发送，Shift+Enter 换行"></textarea>
+        <div class="composer-actions">
+          <button id="stop" class="ghost" disabled>停止</button>
+          <button id="terminal" class="ghost" hidden>终端</button>
+          <button id="send" class="primary" disabled>发送</button>
+        </div>
+      </footer>
+    </main>
+  </div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

@@ -37,6 +37,7 @@ import { AgentPresetLabel } from './AgentPresetLabel.tsx'
 import { CreatePluginMenuItem } from './CreatePluginMenuItem.tsx'
 import type { AgentPresetLabelInjected } from './AgentPresetLabel.tsx'
 import { AgentPresetSeat } from './AgentPresetSeat.tsx'
+import { HarnessChip } from './HarnessChip.tsx'
 import type { AgentPresetSeatInjected } from './AgentPresetSeat.tsx'
 import { AgentPresetSection } from './AgentPresetSection.tsx'
 import type { AgentPresetSectionInjected } from './AgentPresetSection.tsx'
@@ -228,6 +229,17 @@ export function apply(ctx: ClientContext): void {
         locale: 'settings.agentPreset',
         inject: seatInjected,
       }, AgentPresetSeat)
+      const harnessChip = scope.slots.register({
+        name: 'conversation.hero.harness',
+        inject: () => ({
+          stage: (nextHarness: string): void => {
+            localStorage.setItem('dsh.harness', nextHarness)
+          },
+          start: (nextHarness: string | undefined): void => {
+            scope.uiWorkspace.startSession(undefined, { ...(nextHarness === undefined ? {} : { harness: nextHarness }) })
+          },
+        }),
+      }, HarnessChip as never)
       const label = scope.slots.register({
         name: 'conversation.session.header.actions',
         id: 'agent-preset',
@@ -239,6 +251,7 @@ export function apply(ctx: ClientContext): void {
       return () => {
         creatorDraft = undefined
         chip()
+        harnessChip()
         label()
       }
     }, 'ui-agent-preset: new-session chip and header label')

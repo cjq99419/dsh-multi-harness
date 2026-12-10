@@ -137,6 +137,11 @@ export interface SessionHeader {
    * would replay history the model can no longer act on.
    */
   readonly agentPreset?: string
+  /**
+   * Agent driver/harness that created this Session's agent. Durable so resume
+   * routes back to the same driver (standard loop, Claude Code, Codex, ...).
+   */
+  readonly harness?: string
 }
 
 /**
@@ -151,6 +156,7 @@ export interface SessionHeaderMeta {
   readonly origin?: 'subagent'
   readonly delegationDepth?: number
   readonly agentPreset?: string
+  readonly harness?: string
 }
 
 /**

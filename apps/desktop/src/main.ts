@@ -1164,7 +1164,7 @@ async function main(): Promise<void> {
   const applicationIconPath = development ? join(app.getAppPath(), 'resources', 'icon-windows.png')
     : join(process.resourcesPath, 'icon.png')
   app.setAboutPanelOptions({
-    applicationName: 'DeepSeek Harness',
+    applicationName: 'DSH Multi Harness',
     applicationVersion: app.getVersion(),
     // The release has no separate build number; omit Electron's bundle version.
     version: '',
@@ -1613,6 +1613,14 @@ async function main(): Promise<void> {
     window.webContents.openDevTools({ mode: 'detach' })
   }
   publishUpdate(updateState)
+}
+
+// Fork identity: a distinct runtime name separates the single-instance lock and
+// userData from an installed DeepSeek Harness, and the default home keeps the
+// fork's profiles and sessions out of the official ~/.dsh.
+app.setName('DSH Multi Harness')
+if (process.env.DSH_HOME === undefined || process.env.DSH_HOME === '') {
+  process.env.DSH_HOME = join(app.getPath('home'), '.dsh-multi')
 }
 
 const ownsDesktopInstance = claimDesktopSingleInstance(app, () => { focusPrimaryWindow() })

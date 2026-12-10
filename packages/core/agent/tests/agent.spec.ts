@@ -384,4 +384,41 @@ describe('AgentRegistry factory seam', () => {
     const raw = (traced as unknown as { [symbols.original]?: TracedFactory })[symbols.original]
     expect(states.get(raw!)).toEqual(['create', 'resume'])
   })
+
+  it('routes create and resume by harness and keeps standard as the default', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(AgentRegistry)
+    const standard = stubFactory()
+    const echo = stubFactory()
+    ctx.agents.setFactory(standard.factory)
+    ctx.agents.registerFactory('echo', echo.factory)
+
+    await ctx.agents.create({ sessionId: brandString<SessionId>('std-s') })
+    expect(standard.calls.create).toHaveLength(1)
+    expect(echo.calls.create).toHaveLength(0)
+
+    await ctx.agents.create({ sessionId: brandString<SessionId>('echo-s'), harness: 'echo' })
+    expect(echo.calls.create).toHaveLength(1)
+    expect(standard.calls.create).toHaveLength(1)
+
+    await ctx.agents.create({ sessionId: brandString<SessionId>('meta-s'), meta: { harness: 'echo' } })
+    expect(echo.calls.create).toHaveLength(2)
+
+    await ctx.agents.resume({ resumeSessionId: brandString<SessionId>('echo-r'), harness: 'echo' })
+    expect(echo.calls.resume).toHaveLength(1)
+    expect(standard.calls.resume).toHaveLength(0)
+  })
+
+  it('fails closed for an unknown harness and a duplicate registration', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(AgentRegistry)
+    ctx.agents.setFactory(stubFactory().factory)
+    ctx.agents.registerFactory('echo', stubFactory().factory)
+    await expect(ctx.agents.create({ sessionId: brandString<SessionId>('x'), harness: 'missing' }))
+      .rejects.toThrow(/no agent factory registered for harness 'missing'/)
+    expect(() => ctx.agents.registerFactory('echo', stubFactory().factory)).toThrow(/already registered for harness 'echo'/)
+    expect(() => ctx.agents.registerFactory('Bad Harness', stubFactory().factory)).toThrow(/must match/)
+  })
 })
