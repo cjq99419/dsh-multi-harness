@@ -23,7 +23,7 @@ describe('web install icons', () => {
     expect(tile).toContain('viewBox="40 32 1024 1024"')
     expect(tile).not.toContain('<g filter="url(#filter0_d_1637_371)">')
     expect(tile).not.toContain(`scale(${MASKABLE_ARTWORK_SCALE})`)
-    expect(tile).toContain('<g filter="url(#filter1_ddi_1637_371)">')
+    expect(tile).toContain('<g id="app-artwork">')
     expect(tile).toContain(source.match(/<path\b[^>]*>/u)![0])
     expect(tile).toContain(source.match(/<defs>[\s\S]*<\/defs>/u)![0])
     expect(maskable).toContain(`transform="translate(552 544) scale(${MASKABLE_ARTWORK_SCALE}) translate(-552 -544)"`)
@@ -39,7 +39,7 @@ describe('web install icons', () => {
     expect(rounded).not.toContain('<g filter="url(#filter0_d_1637_371)">')
     expect(rounded).not.toContain(`scale(${MASKABLE_ARTWORK_SCALE})`)
     expect(rounded).toContain(source.match(/<path\b[^>]*>/u)![0])
-    expect(rounded).toContain('<g filter="url(#filter1_ddi_1637_371)">')
+    expect(rounded).toContain('<g id="app-artwork">')
     const corner = rounded.match(/<clipPath\b[^>]*><rect\b[^>]*\brx="([^"]+)"/u)![1]
     const tileRects = [...macos.matchAll(/<rect\b[^>]*\bwidth="1024"[^>]*\bheight="1024"[^>]*>/gu)]
     expect(tileRects).toHaveLength(3)

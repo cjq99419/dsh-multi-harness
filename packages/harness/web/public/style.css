@@ -17,7 +17,9 @@ body { background: var(--bg); color: var(--text); font-size: 14px; }
 #app { display: grid; grid-template-columns: 300px minmax(0, 1fr); }
 .sidebar { border-right: 1px solid var(--line); background: var(--panel); padding: 18px 14px; display: flex; flex-direction: column; gap: 14px; overflow: hidden; }
 .brand { display: flex; gap: 10px; align-items: center; padding: 2px 4px 10px; }
-.brand-mark, .empty-mark { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; background: #111827; color: #fff; font-weight: 700; letter-spacing: .5px; }
+.brand-mark { flex: none; }
+img.empty-mark { display: block; margin-inline: auto; }
+div.empty-mark { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; background: #111827; color: #fff; font-weight: 700; letter-spacing: .5px; }
 .brand-title { font-weight: 650; }
 .brand-sub { color: var(--muted); font-size: 12px; }
 .new-session { display: flex; flex-direction: column; gap: 7px; padding: 10px; border: 1px solid var(--line); border-radius: var(--radius); background: #fbfcfe; }

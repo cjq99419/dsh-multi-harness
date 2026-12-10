@@ -49,9 +49,8 @@ const RENDER_SCALE = 4
 
 /**
  * Fraction of a maskable icon the artwork keeps: the platform may crop the
- * border outside it. The tile's own ink reaches 0.461 of its edge from the
- * centre, so 0.868 is the largest scale a circular mask still shows whole;
- * `pwa-manifest.e2e.ts` checks the committed artwork against that circle.
+ * border outside it. `pwa-manifest.e2e.ts` checks the committed artwork against the
+ * guaranteed circular safe zone.
  */
 export const MASKABLE_ARTWORK_SCALE = 0.82
 
@@ -68,7 +67,7 @@ const SOURCE_DEFINITIONS = /<defs(?:\s[^>]*)?>/u
 const TILE_SHADOW_GROUP = '<g filter="url(#filter0_d_1637_371)">'
 
 /** The whale group inside the tile; the only element a maskable icon scales. */
-const TILE_ARTWORK_GROUP = '<g filter="url(#filter1_ddi_1637_371)">'
+const TILE_ARTWORK_GROUP = '<g id="app-artwork">'
 
 /** One committed install icon: the manifest or link member it serves and its edge in pixels. */
 export interface AppIconVariant {

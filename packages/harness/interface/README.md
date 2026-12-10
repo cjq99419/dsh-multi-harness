@@ -1,4 +1,4 @@
-# DSH harness interface
+# DSH Multi Harness interface
 
 The middle layer between the DSH-style frontend and every harness runtime:
 

@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" role="img" aria-labelledby="title">
+  <title id="title">DSH Multi Harness</title>
+  <g stroke="#252050" stroke-linecap="round" stroke-linejoin="round">
+    <path fill="#7564FF" stroke-width="5" d="
+      M 115 77
+      C 107 66 105 53 110 43
+      C 118 47 124 54 126 64
+      C 133 55 143 52 151 54
+      C 150 68 140 78 129 81
+      C 125 110 103 133 72 138
+      C 43 143 16 133 10 112
+      C 4 90 21 73 43 74
+      C 65 74 73 92 91 92
+      C 101 92 110 86 115 77 Z"/>
+    <path fill="#A89BFF" stroke="none" d="
+      M 12 113
+      C 30 123 48 126 67 124
+      C 92 122 110 113 123 97
+      C 116 119 97 134 71 138
+      C 43 142 20 132 12 113 Z"/>
+    <path fill="#6451EB" stroke-width="3.5" d="
+      M 69 104
+      C 78 106 86 106 94 101
+      C 94 111 86 119 77 117
+      C 71 116 68 111 69 104 Z"/>
+    <path fill="none" stroke-width="3.7" d="
+      M 29 100 C 31 95 36 94 39 99
+      M 19 112 C 23 117 29 117 34 113"/>
+    <ellipse cx="46" cy="107" rx="6" ry="3.8" fill="#FFA2BE" stroke="none" transform="rotate(-12 46 107)"/>
+    <path fill="#FFAEBD" stroke-width="3" d="
+      M 24 30 L 40 39 Q 43 41 40 44 L 28 56
+      Q 26 58 24 56 L 21 53 Q 20 51 22 49
+      L 31 42 L 21 37 Q 19 35 21 32 Q 22 29 24 30 Z"/>
+    <rect x="46" y="52" width="19" height="8" rx="4" fill="#86EECE" stroke-width="3" transform="rotate(-8 55.5 56)"/>
+    <path fill="#FFDB70" stroke-width="3" d="
+      M 77 20 Q 80 32 91 34 Q 94 35 91 37
+      Q 80 39 77 50 Q 76 53 74 50
+      Q 71 39 60 37 Q 57 36 60 34
+      Q 71 32 74 20 Q 75 17 77 20 Z"/>
+  </g>
+</svg>

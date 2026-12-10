@@ -1,8 +1,6 @@
-# Multi-harness fork
+# DSH Multi Harness
 
-This repository is a community fork of [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
-that adds a generic harness contract and independent Claude Code and Codex drivers while keeping
-the DSH native Chat UI.
+DSH Multi Harness (`dsh-multi-harness`) is an unofficial community fork of [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) that adds a generic harness contract and independent Claude Code and Codex drivers while keeping the DSH native Chat UI.
 
 ## Architecture
 
@@ -38,6 +36,8 @@ external command-menu registration, a fully self-contained Codex platform packag
 parity matrix. See `packages/harness/interface/NATIVE_PARITY.md`.
 
 ## Build
+
+The fork’s whale mark appears in the native sidebar, browser tabs, and app launcher icons. Desktop tile SVGs live in `apps/desktop/resources/`. After changing the tiles, export their corresponding PNGs and run `pnpm --filter @deepseek-ai/dsh-web-frontend run render:app-icons` and `pnpm --dir apps/desktop run render:tray-icon` to refresh the Web install and Windows tray assets.
 
 Follow the upstream developer instructions. The additional workspace packages are picked up by the
 existing `pnpm run build` and desktop packaging flow.
