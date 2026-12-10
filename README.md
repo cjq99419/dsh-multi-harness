@@ -2,7 +2,7 @@
 
 English | [中文](README.zh.md)
 
-DSH Multi Harness (`dsh-multi-harness`) is an unofficial community fork of [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`) that adds independent Claude Code and Codex drivers while keeping the native DSH Chat UI. See [MULTI_HARNESS.md](MULTI_HARNESS.md) for the multi-harness architecture, added packages, and parity status.
+DSH Multi Harness (`dsh-multi-harness`) is an unofficial community fork of [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`) that adds independent Claude Code, Codex, and Antigravity (`agy`) drivers while keeping the native DSH Chat UI. See [MULTI_HARNESS.md](MULTI_HARNESS.md) for the multi-harness architecture, added packages, permission mappings, and parity status.
 
 Like upstream DeepSeek Harness, it is built on an **everything-is-a-plugin** architecture and powered by [Cordis](https://github.com/cordiverse/cordis), whose design is described in [_A Programming Paradigm for Spatiotemporal Composability_](https://arxiv.org/abs/2608.25512).
 
@@ -17,6 +17,15 @@ Review the [safety notice](SAFETY.md) before running the project.
 ## Run
 
 ### Run from source
+
+Prerequisites:
+
+- **Node.js `^24.22.3 || >=26.13.1`** (full installation with Node-API headers for building the native addon) and **`pnpm@11.28.5`**.
+- **Harness CLIs & authentication** (install only the harnesses you plan to use):
+  - **Standard (DSH)**: configure `DEEPSEEK_API_KEY` or sign in with a DeepSeek account.
+  - **Claude Code**: install and sign in with the `claude` CLI (`PATH` or `~/.local/bin/claude`).
+  - **Codex**: install and sign in with `codex` (resolved from `PATH`, macOS `/Applications/ChatGPT.app`, or the bundled `@openai/codex` package; uses the default model in `~/.codex/config.toml`).
+  - **Antigravity**: install and sign in with the `agy` CLI (`PATH` or `~/.local/bin/agy`).
 
 To run from a repository checkout:
 

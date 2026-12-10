@@ -2,7 +2,7 @@
 
 [English](README.md) | 中文
 
-DSH Multi Harness（`dsh-multi-harness`）是基于 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（`dsh`）的非官方社区分支，在保留 DSH 原生 Chat UI 的同时加入了独立的 Claude Code 与 Codex 驱动。多 Harness 架构、新增包及能力对齐进度见 [MULTI_HARNESS.md](MULTI_HARNESS.md)。
+DSH Multi Harness（`dsh-multi-harness`）是基于 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（`dsh`）的非官方社区分支，在保留 DSH 原生 Chat UI 的同时加入了独立的 Claude Code、Codex 与 Antigravity（`agy`）驱动。多 Harness 架构、新增包、权限映射及能力对齐进度见 [MULTI_HARNESS.md](MULTI_HARNESS.md)。
 
 与上游 DeepSeek Harness 一样，它构建于**一切皆插件**的架构之上，由 [Cordis](https://github.com/cordiverse/cordis) 驱动，其设计参见论文 [_A Programming Paradigm for Spatiotemporal Composability_](https://arxiv.org/abs/2608.25512)。
 
@@ -21,6 +21,15 @@ DSH Multi Harness 处于 _开发者预览_ 阶段，正在快速迭代。**未�
 <a id="run-from-source"></a>
 
 ### 从源码运行
+
+前置环境要求：
+
+- **Node.js `^24.22.3 || >=26.13.1`**（需包含 Node-API 开发头文件以编译原生插件）与 **`pnpm@11.28.5`**。
+- **各 Harness CLI 与登录鉴权**（按需安装你要使用的驱动）：
+  - **Standard (DSH)**：配置 `DEEPSEEK_API_KEY` 或登录 DeepSeek 账号。
+  - **Claude Code**：安装并登录 `claude` CLI（位于 `PATH` 或 `~/.local/bin/claude`）。
+  - **Codex**：安装并登录 `codex`（自动依次查找 macOS `/Applications/ChatGPT.app` 内置 CLI、工作区 `@openai/codex` 或 `PATH` 中的 `codex`；默认使用 `~/.codex/config.toml` 配置的模型）。
+  - **Antigravity**：安装并登录 `agy` CLI（位于 `PATH` 或 `~/.local/bin/agy`）。
 
 如需从仓库源码运行：
 

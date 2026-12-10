@@ -596,6 +596,9 @@ export class ClaudeCodeDriver implements HarnessDriver {
     try {
       const models = await probe.supportedModels()
       return models.length === 0 ? FALLBACK_MODELS : models
+    } catch {
+      // Fall back cleanly if the probe times out or Claude CLI is unauthenticated.
+      return FALLBACK_MODELS
     } finally {
       clearTimeout(timer)
       probe.close()

@@ -30,12 +30,20 @@ the shared layer owns session identity, persistence, transport, cancellation and
 - `packages/harness/web` — development-only generic HTTP/SSE surface, not a product entry.
 - `packages/core/agent-loop/src/native-harness-adapter.ts` — native DSH UI bridge for the new drivers.
 
+## Permission mapping
+
+DSH permission presets map dynamically onto each external harness (including live mid-turn updates):
+
+| DSH preset | Claude Code | Codex | Antigravity (`agy`) |
+|---|---|---|---|
+| `read-only` | `plan` | `-s read-only` | `--mode plan` |
+| `workspace-write` | `acceptEdits` | `--approve-for-me` | `--mode accept-edits` |
+| `auto` | `auto` | `workspace-write` | `--mode auto` |
+| `danger-full-access` | `bypassPermissions` | `--dangerously-bypass-approvals-and-sandbox` | `--dangerously-skip-permissions` |
+
 ## Status
 
-The native bridge has been exercised with Claude Code and Codex text turns, native titles, native
-approval cards, and tool-result rows folded into the completed process. Remaining work includes
-external command-menu registration, a fully self-contained Codex platform package, and the final
-parity matrix. See `packages/harness/interface/NATIVE_PARITY.md`.
+Claude Code, Codex, and Antigravity (`agy`) all implement the shared `HarnessDriver` / `HarnessSession` / `HarnessEvent` interface through `NativeHarnessAdapter`, with live streaming deltas, multi-turn native session resume, dynamic permission preset sync, approval/AskUserQuestion bridging (Claude Code), and clean UI harness badges. See `packages/harness/interface/NATIVE_PARITY.md`.
 
 ## Build
 

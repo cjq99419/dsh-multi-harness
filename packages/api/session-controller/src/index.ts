@@ -329,15 +329,18 @@ export class SessionController extends TypertRemoteService {
   @Remote('modelCatalogFor')
   async modelCatalogFor(request: SessionModelCatalogRequest): Promise<ModelCatalog> {
     const session = this.ctx.sessions.get(request.sessionId)
-    if (session === undefined) return buildModelCatalog(this.ctx)
+    if (session === undefined) {
+      return buildModelCatalog(this.ctx, undefined, { excludeProviders: this.ctx.agents.modelProviders() })
+    }
     const harness = session.header.harness
     const capabilities = this.ctx.agents.capabilitiesOf(harness)
     if (capabilities.modelProvider !== undefined) {
       const catalog = await buildModelCatalog(this.ctx, undefined, { includeProviders: [capabilities.modelProvider] })
       const group = catalog.groups[0]
-      return group === undefined
+      const firstModel = group?.models[0]
+      return group === undefined || firstModel === undefined
         ? catalog
-        : { ...catalog, default: { provider: group.id, model: group.models[0]!.id } }
+        : { ...catalog, default: { provider: group.id, model: firstModel.id } }
     }
     return buildModelCatalog(this.ctx, undefined, { excludeProviders: this.ctx.agents.modelProviders() })
   }
