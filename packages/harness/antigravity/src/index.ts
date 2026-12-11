@@ -12,11 +12,12 @@
 
 import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, realpathSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { basename, dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import type {
+  HarnessAttachment,
   HarnessCapabilities,
   HarnessContentBlock,
   HarnessDiagnostics,
@@ -31,7 +32,6 @@ import type {
   HarnessSessionCreate,
   HarnessSessionResume,
   HarnessSessionState,
-  HarnessToolCallId,
   HarnessTurnId,
   HarnessTurnInput,
   HarnessUsageEvent,
@@ -223,6 +223,73 @@ function toolOutputText(toolInfo: Record<string, unknown> | undefined): string {
   return '(completed)'
 }
 
+function extensionForMediaType(mediaType: string | undefined): string {
+  switch (mediaType?.toLowerCase()) {
+    case 'image/jpeg':
+    case 'image/jpg':
+      return '.jpg'
+    case 'image/gif':
+      return '.gif'
+    case 'image/webp':
+      return '.webp'
+    case 'image/png':
+      return '.png'
+    default:
+      return '.bin'
+  }
+}
+
+function prepareAgyAttachments(
+  prompt: string,
+  attachments: readonly HarnessAttachment[] | undefined,
+  cwd: string,
+): { prompt: string; extraDirs: string[]; cleanup: () => void } {
+  if (attachments === undefined || attachments.length === 0) {
+    return { prompt, extraDirs: [], cleanup: () => {} }
+  }
+  const notes: string[] = []
+  const dirSet = new Set<string>()
+  let tempDir: string | undefined
+
+  const addDirIfOutsideCwd = (filePath: string): void => {
+    const dir = dirname(filePath)
+    if (dir !== '' && dir !== cwd && !dir.startsWith(`${cwd}/`)) {
+      dirSet.add(dir)
+    }
+  }
+
+  for (const [i, attachment] of attachments.entries()) {
+    let resolvedPath = attachment.path
+    if ((resolvedPath === undefined || resolvedPath === '') && attachment.data !== undefined && attachment.data.byteLength > 0) {
+      tempDir ??= mkdtempSync(join(tmpdir(), 'dsh-agy-att-'))
+      const safeName = attachment.name !== undefined && attachment.name.trim() !== ''
+        ? basename(attachment.name.trim()).replace(/[^a-zA-Z0-9._-]/gu, '_')
+        : `attachment-${String(i + 1)}${extensionForMediaType(attachment.mediaType)}`
+      resolvedPath = join(tempDir, safeName)
+      writeFileSync(resolvedPath, attachment.data, { mode: 0o600 })
+    }
+    if (resolvedPath !== undefined && resolvedPath !== '') {
+      addDirIfOutsideCwd(resolvedPath)
+      const label = attachment.name ?? basename(resolvedPath)
+      const tag = attachment.kind === 'image' ? 'Attached image' : 'Attached file'
+      notes.push(`[${tag}: ${label} (${resolvedPath})]`)
+    }
+  }
+
+  const combined = [prompt, ...notes].filter(part => part !== '').join('\n\n')
+  const cleanup = (): void => {
+    if (tempDir !== undefined) {
+      try {
+        rmSync(tempDir, { recursive: true, force: true })
+      } catch (error: unknown) {
+        // Best-effort temp attachment cleanup.
+        void error
+      }
+    }
+  }
+  return { prompt: combined, extraDirs: [...dirSet], cleanup }
+}
+
 class AntigravitySession implements HarnessSession {
   readonly sessionId: string
   private current: HarnessSessionState
@@ -257,11 +324,8 @@ class AntigravitySession implements HarnessSession {
     if (this.closed) throw new Error('antigravity session is closed')
     if (this.running) throw new Error('antigravity session already has a running turn')
     if (this.resolveExecutable() === undefined) throw new Error('agy executable not found on PATH')
-    if (input.attachments !== undefined && input.attachments.length > 0) {
-      throw new Error('antigravity driver does not accept attachments in this version')
-    }
     this.running = true
-    const turnId = `turn-${String(++this.turnCounter)}` as HarnessTurnId
+    const turnId = `turn-${String(++this.turnCounter)}`
     const abort = new AbortController()
     this.abort = abort
     const onInputAbort = (): void => { abort.abort(input.signal?.reason ?? new Error('interrupted')) }
@@ -272,7 +336,7 @@ class AntigravitySession implements HarnessSession {
     }
     async function* run(this: AntigravitySession): AsyncIterable<HarnessEvent> {
       try {
-        yield* this.turn(turnId, input.text, abort)
+        yield* this.turn(turnId, input.text, input.attachments, abort)
       } finally {
         input.signal?.removeEventListener('abort', onInputAbort)
         this.running = false
@@ -304,7 +368,12 @@ class AntigravitySession implements HarnessSession {
     await this.interrupt()
   }
 
-  private async *turn(turnId: HarnessTurnId, prompt: string, abort: AbortController): AsyncIterable<HarnessEvent> {
+  private async *turn(
+    turnId: HarnessTurnId,
+    prompt: string,
+    attachments: readonly HarnessAttachment[] | undefined,
+    abort: AbortController,
+  ): AsyncIterable<HarnessEvent> {
     const executable = this.resolveExecutable()
     if (executable === undefined) throw new Error('agy executable not found on PATH')
     const config = this.resolveConfig()
@@ -313,12 +382,15 @@ class AntigravitySession implements HarnessSession {
     const rawModel = this.current.model?.model
     const model = rawModel === undefined || rawModel === '' || rawModel === DEFAULT_MODEL ? configuredDefault : rawModel
     const permission = this.current.permissionMode ?? 'accept-edits'
+    const prepared = prepareAgyAttachments(prompt, attachments, this.current.cwd)
+    const addDirArgs = prepared.extraDirs.flatMap(dir => ['--add-dir', dir])
     const args: string[] = [
       '--output-format', 'stream-json',
       ...permissionArgsFor(permission),
+      ...addDirArgs,
       ...(model === undefined || model === '' || model === DEFAULT_MODEL ? [] : ['--model', model]),
       ...(this.started && conversationId !== undefined ? ['--conversation', conversationId] : []),
-      '-p', prompt,
+      '-p', prepared.prompt,
     ]
     const child = spawn(executable, args, {
       cwd: this.current.cwd,
@@ -334,138 +406,145 @@ class AntigravitySession implements HarnessSession {
     const onAbort = (): void => { child.kill('SIGTERM') }
     signal.addEventListener('abort', onAbort, { once: true })
 
-    yield eventOf('session/opened', { state: this.current })
-    if (!this.titled) {
-      this.titled = true
-      yield eventOf('title', { title: fallbackHarnessTitle(prompt) })
-    }
-    yield eventOf('turn/started', { turnId })
-
-    const messageId = `message-${turnId}`
-    let text = ''
-    let reasoning = ''
-    let usage: HarnessUsageEvent | undefined
-    let resultError: string | undefined
-    const emittedCalls = new Set<string>()
-    const settledCalls = new Set<string>()
-    const lines = createInterface({ input: child.stdout })
-
-    for await (const line of lines) {
-      if (line.trim() === '') continue
-      let payload: Record<string, unknown>
-      try {
-        const parsed: unknown = JSON.parse(line)
-        const record = asRecord(parsed)
-        if (record === undefined) continue
-        payload = record
-      } catch { /* ignore non-JSON status lines */
-        continue
+    try {
+      const titleSeed = prompt.trim() !== ''
+        ? prompt
+        : (attachments?.[0]?.name ?? 'Attachment')
+      yield eventOf('session/opened', { state: this.current })
+      if (!this.titled) {
+        this.titled = true
+        yield eventOf('title', { title: fallbackHarnessTitle(titleSeed) })
       }
-      const eventType = payload['event']
-      const topConversationId = typeof payload['conversation_id'] === 'string' ? payload['conversation_id'] : undefined
-      if (topConversationId !== undefined && topConversationId !== '' && topConversationId !== this.current.driverSessionId) {
-        this.current = { ...this.current, driverSessionId: topConversationId }
-        yield eventOf('session/state', { state: this.current })
-      }
+      yield eventOf('turn/started', { turnId })
 
-      if (eventType === 'step_update') {
-        const update = asRecord(payload['step_update'])
-        if (update === undefined) continue
-        const convId = typeof update['conversation_id'] === 'string' ? update['conversation_id'] : undefined
-        if (convId !== undefined && convId !== '' && convId !== this.current.driverSessionId) {
-          this.current = { ...this.current, driverSessionId: convId }
+      const messageId = `message-${turnId}`
+      let text = ''
+      let reasoning = ''
+      let usage: HarnessUsageEvent | undefined
+      let resultError: string | undefined
+      const emittedCalls = new Set<string>()
+      const settledCalls = new Set<string>()
+      const lines = createInterface({ input: child.stdout })
+
+      for await (const line of lines) {
+        if (line.trim() === '') continue
+        let payload: Record<string, unknown>
+        try {
+          const parsed: unknown = JSON.parse(line)
+          const record = asRecord(parsed)
+          if (record === undefined) continue
+          payload = record
+        } catch { /* ignore non-JSON status lines */
+          continue
+        }
+        const eventType = payload['event']
+        const topConversationId = typeof payload['conversation_id'] === 'string' ? payload['conversation_id'] : undefined
+        if (topConversationId !== undefined && topConversationId !== '' && topConversationId !== this.current.driverSessionId) {
+          this.current = { ...this.current, driverSessionId: topConversationId }
           yield eventOf('session/state', { state: this.current })
         }
-        const stepType = update['step_type']
-        const state = typeof update['state'] === 'string' ? update['state'] : ''
-        if (stepType === 'tool') {
-          const stepIndex = typeof update['step_index'] === 'number' ? update['step_index'] : Date.now()
-          const callId = `agy-step-${String(stepIndex)}` as HarnessToolCallId
-          const toolInfo = asRecord(update['tool_info'])
-          const name = typeof toolInfo?.['name'] === 'string'
-            ? toolInfo['name']
-            : (typeof update['tool_name'] === 'string' ? update['tool_name'] : 'tool')
-          const params = toolInfo?.['parameters'] ?? {}
-          if (!emittedCalls.has(callId)) {
-            emittedCalls.add(callId)
-            yield eventOf('tool/call', { turnId, callId, name, input: params })
-          }
-          if (state !== '' && state !== 'ACTIVE' && state !== 'PENDING' && !settledCalls.has(callId)) {
-            settledCalls.add(callId)
-            const isError = state !== 'DONE' || Boolean(toolInfo?.['error'])
-            yield eventOf('tool/result', {
-              turnId,
-              callId,
-              content: toolOutputText(toolInfo),
-              ...(isError ? { isError: true } : {}),
-            })
-          }
-        } else if (stepType === 'agent_response') {
-          const thinkingDelta = update['thinking_delta']
-          if (typeof thinkingDelta === 'string' && thinkingDelta !== '') {
-            reasoning += thinkingDelta
-            yield eventOf('message/delta', { turnId, messageId, block: 'reasoning', delta: thinkingDelta })
-          }
-          const textDelta = update['text_delta']
-          if (typeof textDelta === 'string' && textDelta !== '') {
-            text += textDelta
-            yield eventOf('message/delta', { turnId, messageId, block: 'text', delta: textDelta })
-          }
-        }
-      } else if (eventType === 'result') {
-        const result = asRecord(payload['result'])
-        if (result === undefined) continue
-        const convId = typeof result['conversation_id'] === 'string' ? result['conversation_id'] : undefined
-        if (convId !== undefined && convId !== '' && convId !== this.current.driverSessionId) {
-          this.current = { ...this.current, driverSessionId: convId }
-          yield eventOf('session/state', { state: this.current })
-        }
-        const status = typeof result['status'] === 'string' ? result['status'] : 'SUCCESS'
-        if (status !== 'SUCCESS') {
-          const detail = typeof result['error'] === 'string'
-            ? result['error']
-            : (typeof result['response'] === 'string' && result['response'] !== '' ? result['response'] : `Antigravity ended with status ${status}`)
-          resultError = detail
-        }
-        const response = result['response']
-        if (text === '' && typeof response === 'string' && response !== '') {
-          text = response
-          yield eventOf('message/delta', { turnId, messageId, block: 'text', delta: response })
-        }
-        const parsedUsage = usageFromRecord(asRecord(result['usage']))
-        if (parsedUsage !== undefined) usage = parsedUsage
-      } else if (eventType === 'error') {
-        const message = typeof payload['message'] === 'string' ? payload['message'] : 'Antigravity error'
-        resultError = message
-      }
-    }
 
-    const code = await new Promise<number | null>((resolve) => { child.once('close', resolve) })
-    signal.removeEventListener('abort', onAbort)
-    if (signal.aborted) {
-      yield eventOf('turn/ended', { turnId, reason: 'interrupted' })
-      return
+        if (eventType === 'step_update') {
+          const update = asRecord(payload['step_update'])
+          if (update === undefined) continue
+          const convId = typeof update['conversation_id'] === 'string' ? update['conversation_id'] : undefined
+          if (convId !== undefined && convId !== '' && convId !== this.current.driverSessionId) {
+            this.current = { ...this.current, driverSessionId: convId }
+            yield eventOf('session/state', { state: this.current })
+          }
+          const stepType = update['step_type']
+          const state = typeof update['state'] === 'string' ? update['state'] : ''
+          if (stepType === 'tool') {
+            const stepIndex = typeof update['step_index'] === 'number' ? update['step_index'] : Date.now()
+            const callId = `agy-step-${String(stepIndex)}`
+            const toolInfo = asRecord(update['tool_info'])
+            const name = typeof toolInfo?.['name'] === 'string'
+              ? toolInfo['name']
+              : (typeof update['tool_name'] === 'string' ? update['tool_name'] : 'tool')
+            const params = toolInfo?.['parameters'] ?? {}
+            if (!emittedCalls.has(callId)) {
+              emittedCalls.add(callId)
+              yield eventOf('tool/call', { turnId, callId, name, input: params })
+            }
+            if (state !== '' && state !== 'ACTIVE' && state !== 'PENDING' && !settledCalls.has(callId)) {
+              settledCalls.add(callId)
+              const isError = state !== 'DONE' || Boolean(toolInfo?.['error'])
+              yield eventOf('tool/result', {
+                turnId,
+                callId,
+                content: toolOutputText(toolInfo),
+                ...(isError ? { isError: true } : {}),
+              })
+            }
+          } else if (stepType === 'agent_response') {
+            const thinkingDelta = update['thinking_delta']
+            if (typeof thinkingDelta === 'string' && thinkingDelta !== '') {
+              reasoning += thinkingDelta
+              yield eventOf('message/delta', { turnId, messageId, block: 'reasoning', delta: thinkingDelta })
+            }
+            const textDelta = update['text_delta']
+            if (typeof textDelta === 'string' && textDelta !== '') {
+              text += textDelta
+              yield eventOf('message/delta', { turnId, messageId, block: 'text', delta: textDelta })
+            }
+          }
+        } else if (eventType === 'result') {
+          const result = asRecord(payload['result'])
+          if (result === undefined) continue
+          const convId = typeof result['conversation_id'] === 'string' ? result['conversation_id'] : undefined
+          if (convId !== undefined && convId !== '' && convId !== this.current.driverSessionId) {
+            this.current = { ...this.current, driverSessionId: convId }
+            yield eventOf('session/state', { state: this.current })
+          }
+          const status = typeof result['status'] === 'string' ? result['status'] : 'SUCCESS'
+          if (status !== 'SUCCESS') {
+            const detail = typeof result['error'] === 'string'
+              ? result['error']
+              : (typeof result['response'] === 'string' && result['response'] !== '' ? result['response'] : `Antigravity ended with status ${status}`)
+            resultError = detail
+          }
+          const response = result['response']
+          if (text === '' && typeof response === 'string' && response !== '') {
+            text = response
+            yield eventOf('message/delta', { turnId, messageId, block: 'text', delta: response })
+          }
+          const parsedUsage = usageFromRecord(asRecord(result['usage']))
+          if (parsedUsage !== undefined) usage = parsedUsage
+        } else if (eventType === 'error') {
+          const message = typeof payload['message'] === 'string' ? payload['message'] : 'Antigravity error'
+          resultError = message
+        }
+      }
+
+      const code = await new Promise<number | null>((resolve) => { child.once('close', resolve) })
+      if (signal.aborted) {
+        yield eventOf('turn/ended', { turnId, reason: 'interrupted' })
+        return
+      }
+      if (resultError !== undefined) {
+        yield eventOf('error', { message: resultError })
+        yield eventOf('turn/ended', { turnId, reason: 'error', error: resultError })
+        return
+      }
+      if (code !== 0) {
+        const message = stderr.trim() === '' ? `agy exited ${String(code)}` : stderr.trim().slice(-1000)
+        yield eventOf('error', { message })
+        yield eventOf('turn/ended', { turnId, reason: 'error', error: message })
+        return
+      }
+      if (text !== '' || reasoning !== '') {
+        const content: HarnessContentBlock[] = []
+        if (reasoning !== '') content.push({ type: 'reasoning', text: reasoning })
+        if (text !== '') content.push({ type: 'text', text })
+        yield eventOf('message/completed', { turnId, messageId, content })
+      }
+      if (usage !== undefined) yield usage
+      this.started = true
+      yield eventOf('turn/ended', { turnId, reason: 'completed' })
+    } finally {
+      signal.removeEventListener('abort', onAbort)
+      prepared.cleanup()
     }
-    if (resultError !== undefined) {
-      yield eventOf('error', { message: resultError })
-      yield eventOf('turn/ended', { turnId, reason: 'error', error: resultError })
-      return
-    }
-    if (code !== 0) {
-      const message = stderr.trim() === '' ? `agy exited ${String(code)}` : stderr.trim().slice(-1000)
-      yield eventOf('error', { message })
-      yield eventOf('turn/ended', { turnId, reason: 'error', error: message })
-      return
-    }
-    if (text !== '' || reasoning !== '') {
-      const content: HarnessContentBlock[] = []
-      if (reasoning !== '') content.push({ type: 'reasoning', text: reasoning })
-      if (text !== '') content.push({ type: 'text', text })
-      yield eventOf('message/completed', { turnId, messageId, content })
-    }
-    if (usage !== undefined) yield usage
-    this.started = true
-    yield eventOf('turn/ended', { turnId, reason: 'completed' })
   }
 }
 

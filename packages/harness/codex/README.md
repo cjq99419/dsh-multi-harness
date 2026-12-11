@@ -1,10 +1,3 @@
 # Codex harness driver
 
-Black-box `HarnessDriver` over `codex exec --json`. Codex owns its loop,
-prompt/context, tools, sandbox, model, and native thread. The driver maps JSONL
-item events to generic `HarnessEvent`s, maps permission modes to Codex sandbox
-modes, and keeps the native thread id for resume. Codex exec has no interactive
-approval surface, so `approvals` is false.
-
-Verified directly: model catalog, a text turn, and usage. Network reconnects
-surface as driver `error` events without failing the turn.
+Black-box `HarnessDriver` over `codex app-server --listen stdio://`. Codex owns its loop, prompt/context, tools, sandbox, model, and native thread. Each session keeps one persistent `codex app-server` child process across turns, resumes native threads via `thread/resume`, discovers models via `model/list`, forwards image and file attachments via `localImage`/`image`/`mention` turn inputs, and bridges interactive command, file-change, and user-input approval requests (`approvals: true`).

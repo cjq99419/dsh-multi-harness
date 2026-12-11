@@ -7,11 +7,12 @@
  * Everything the SDK does not expose is absent from `capabilities`.
  */
 
+import { Buffer } from 'node:buffer'
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, realpathSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { basename, extname, join } from 'node:path'
 import {
   query,
   type CanUseTool,
@@ -23,6 +24,7 @@ import type {
   HarnessApprovalDecision,
   HarnessApprovalOption,
   HarnessApprovalRequest,
+  HarnessAttachment,
   HarnessCapabilities,
   HarnessContentBlock,
   HarnessDiagnostics,
@@ -235,6 +237,99 @@ function approvalDescription(options: {
   return parts.length === 0 ? undefined : parts.join(' — ')
 }
 
+type ClaudeImageMediaType = 'image/jpeg' | 'image/png' | 'image/gif' | 'image/webp'
+
+function normalizeClaudeMediaType(mediaType: string | undefined, path?: string): ClaudeImageMediaType {
+  switch (mediaType?.toLowerCase()) {
+    case 'image/jpeg':
+    case 'image/jpg':
+      return 'image/jpeg'
+    case 'image/png':
+      return 'image/png'
+    case 'image/gif':
+      return 'image/gif'
+    case 'image/webp':
+      return 'image/webp'
+    default:
+      break
+  }
+  switch (path === undefined ? '' : extname(path).toLowerCase()) {
+    case '.jpg':
+    case '.jpeg':
+      return 'image/jpeg'
+    case '.gif':
+      return 'image/gif'
+    case '.webp':
+      return 'image/webp'
+    default:
+      return 'image/png'
+  }
+}
+
+function buildClaudeQueryPrompt(
+  text: string,
+  attachments: readonly HarnessAttachment[] | undefined,
+  sessionId: string,
+): string | AsyncIterable<SDKUserMessage> {
+  if (attachments === undefined || attachments.length === 0) return text
+
+  const imageBlocks: Array<{
+    type: 'image'
+    source: { type: 'base64'; media_type: ClaudeImageMediaType; data: string }
+  }> = []
+  const fileNotes: string[] = []
+
+  for (const attachment of attachments) {
+    if (attachment.kind === 'image') {
+      let bytes = attachment.data
+      if (bytes === undefined && attachment.path !== undefined && attachment.path !== '') {
+        try {
+          bytes = readFileSync(attachment.path)
+        } catch (error: unknown) {
+          void error
+        }
+      }
+      if (bytes !== undefined && bytes.byteLength > 0) {
+        imageBlocks.push({
+          type: 'image',
+          source: {
+            type: 'base64',
+            media_type: normalizeClaudeMediaType(attachment.mediaType, attachment.path),
+            data: Buffer.from(bytes).toString('base64'),
+          },
+        })
+      } else if (attachment.path !== undefined && attachment.path !== '') {
+        const label = attachment.name ?? basename(attachment.path)
+        fileNotes.push(`[Attached image: ${label} (${attachment.path})]`)
+      }
+    } else if (attachment.kind === 'file' && attachment.path !== undefined && attachment.path !== '') {
+      const label = attachment.name ?? basename(attachment.path)
+      fileNotes.push(`[Attached file: ${label} (${attachment.path})]`)
+    }
+  }
+
+  const combinedText = [text, ...fileNotes].filter(part => part !== '').join('\n\n')
+  if (imageBlocks.length === 0) return combinedText
+
+  const content: Array<
+    | { type: 'image'; source: { type: 'base64'; media_type: ClaudeImageMediaType; data: string } }
+    | { type: 'text'; text: string }
+  > = [...imageBlocks]
+  if (combinedText !== '') {
+    content.push({ type: 'text', text: combinedText })
+  }
+
+  const userMessage: SDKUserMessage = {
+    type: 'user',
+    message: { role: 'user', content },
+    parent_tool_use_id: null,
+    session_id: sessionId,
+  }
+  return (async function* (): AsyncIterable<SDKUserMessage> {
+    yield userMessage
+  })()
+}
+
 function eventOf<T extends HarnessEvent['type']>(
   type: T,
   data: Omit<Extract<HarnessEvent, { type: T }>, 'type' | 'protocolVersion' | 'time'>,
@@ -284,9 +379,6 @@ class ClaudeCodeSession implements HarnessSession {
     if (this.closed) throw new Error('claude-code session is closed')
     if (this.running) throw new Error('claude-code session already has a running turn')
     if (this.resolveExecutable() === undefined) throw new Error('claude executable not found on PATH')
-    if (input.attachments !== undefined && input.attachments.length > 0) {
-      throw new Error('claude-code driver does not accept attachments in this version')
-    }
     this.running = true
     const turnId = `turn-${++this.turnCounter}-${randomUUID()}` as HarnessTurnId
     const queue = new EventQueue<HarnessEvent>()
@@ -299,13 +391,16 @@ class ClaudeCodeSession implements HarnessSession {
     } else {
       input.signal?.addEventListener('abort', onInputAbort, { once: true })
     }
+    const titleSeed = input.text.trim() !== ''
+      ? input.text
+      : (input.attachments?.[0]?.name ?? 'Attachment')
     queue.push(eventOf('session/opened', { state: this.current }))
     if (!this.titled) {
       this.titled = true
-      queue.push(eventOf('title', { title: fallbackHarnessTitle(input.text) }))
+      queue.push(eventOf('title', { title: fallbackHarnessTitle(titleSeed) }))
     }
     queue.push(eventOf('turn/started', { turnId }))
-    void this.run(turnId, input.text, abort, queue).catch((error: unknown) => {
+    void this.run(turnId, input.text, input.attachments, abort, queue).catch((error: unknown) => {
       queue.push(eventOf('error', { message: error instanceof Error ? error.message : String(error) }))
       queue.push(eventOf('turn/ended', {
         turnId,
@@ -365,6 +460,7 @@ class ClaudeCodeSession implements HarnessSession {
   private async run(
     turnId: HarnessTurnId,
     prompt: string,
+    attachments: readonly HarnessAttachment[] | undefined,
     abort: AbortController,
     queue: EventQueue<HarnessEvent>,
   ): Promise<void> {
@@ -420,7 +516,7 @@ class ClaudeCodeSession implements HarnessSession {
     const executable = this.resolveExecutable()
     const selectedModel = modelOption(this.current.model) ?? (config.defaultModel?.trim() || undefined)
     const active = query({
-      prompt,
+      prompt: buildClaudeQueryPrompt(prompt, attachments, sessionId),
       options: {
         cwd: this.current.cwd,
         ...(selectedModel === undefined ? {} : { model: selectedModel }),

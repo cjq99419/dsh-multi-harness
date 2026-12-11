@@ -40,6 +40,7 @@ import {
   type ToolCallBlock,
   type ToolCallId,
 } from '@deepseek-ai/dsh-llm'
+import type {} from '@deepseek-ai/dsh-attachment'
 import type {} from '@deepseek-ai/dsh-permission-presets'
 import { createScope, type Scope } from '@deepseek-ai/dsh-scope'
 import type { Session, SessionId, TurnEndReason, UserMessage } from '@deepseek-ai/dsh-session'
@@ -108,10 +109,6 @@ function extractPromptText(messages: readonly UserMessage[]): string {
   return parts.join('\n\n')
 }
 
-function extractAttachments(_messages: readonly UserMessage[]): HarnessAttachment[] {
-  return []
-}
-
 function normalizeToolInput(input: unknown): Record<string, unknown> {
   if (typeof input === 'object' && input !== null && !Array.isArray(input)) {
     return input as Record<string, unknown>
@@ -135,6 +132,7 @@ export class DriverAgent implements Agent {
   private driverSession: HarnessSession | undefined
   private driverSessionId: string | undefined
   private activeModelId: string | undefined
+  private activeReasoningEffort: string | undefined
   private activePermissionMode: string | undefined
   private readonly stopPermissionListener: () => void
 
@@ -341,12 +339,14 @@ export class DriverAgent implements Agent {
         this.activePermissionMode = desiredMode
       }
       if (desiredModel.model !== undefined
-        && desiredModel.model !== this.activeModelId) {
+        && (desiredModel.model !== this.activeModelId
+          || desiredModel.reasoningEffort !== this.activeReasoningEffort)) {
         await this.driverSession.selectModel({
           model: desiredModel.model,
           ...(desiredModel.reasoningEffort === undefined ? {} : { reasoningEffort: desiredModel.reasoningEffort }),
         })
         this.activeModelId = desiredModel.model
+        this.activeReasoningEffort = desiredModel.reasoningEffort
       }
       return this.driverSession
     }
@@ -381,6 +381,7 @@ export class DriverAgent implements Agent {
     this.driverSession = created
     this.activePermissionMode = desiredMode
     this.activeModelId = desiredModel.model
+    this.activeReasoningEffort = desiredModel.reasoningEffort
     if (created.state.driverSessionId !== undefined) {
       this.driverSessionId = created.state.driverSessionId
       await this.store.updateDriverSessionId(this.id, this.driver.id, created.state.driverSessionId, cwd)
@@ -449,6 +450,67 @@ export class DriverAgent implements Agent {
     })
   }
 
+  private async extractAttachments(
+    messages: readonly UserMessage[],
+    signal: AbortSignal,
+  ): Promise<HarnessAttachment[]> {
+    const store = this.hostCtx.get('attachments')
+    const result: HarnessAttachment[] = []
+
+    for (const message of messages) {
+      for (const block of message.content) {
+        if (block.type === 'image') {
+          let hostPath: string | undefined
+          if (store !== undefined) {
+            try {
+              hostPath = store.imageHostPath(block.attachment)
+            } catch (error: unknown) {
+              this.hostCtx.logger.warn(
+                `harness "${this.driver.id}" (${this.id}): imageHostPath failed: ${errorChain(error)}`,
+              )
+            }
+          }
+          let data: Uint8Array | undefined
+          let mediaType: string = block.attachment.mediaType
+          if (store !== undefined && block.offloaded !== true) {
+            const stored = await store.readImage(block.attachment, signal)
+            data = stored.data
+            mediaType = stored.ref.mediaType
+          }
+          if (hostPath !== undefined || data !== undefined) {
+            result.push({
+              kind: 'image',
+              mediaType,
+              ...(block.attachment.name === undefined ? {} : { name: block.attachment.name }),
+              ...(hostPath === undefined ? {} : { path: hostPath }),
+              ...(data === undefined ? {} : { data }),
+            })
+          }
+        } else if (block.type === 'file') {
+          let hostPath: string | undefined
+          if (store !== undefined) {
+            try {
+              hostPath = store.fileHostPath(block.attachment)
+            } catch (error: unknown) {
+              this.hostCtx.logger.warn(
+                `harness "${this.driver.id}" (${this.id}): fileHostPath failed: ${errorChain(error)}`,
+              )
+            }
+          }
+          if (hostPath !== undefined) {
+            result.push({
+              kind: 'file',
+              name: block.attachment.name,
+              path: hostPath,
+            })
+          }
+        }
+      }
+    }
+
+    return result
+  }
+
   private async runTurn(): Promise<boolean> {
     if (this.phase.kind !== 'running') {
       this.throwError(new Error(`agent "${this.id}": turn without driver reservation`))
@@ -485,7 +547,7 @@ export class DriverAgent implements Agent {
       }
 
       const promptText = extractPromptText(claimed)
-      const attachments = extractAttachments(claimed)
+      const attachments = await this.extractAttachments(claimed, signal)
       const liveSession = await this.ensureDriverSession(signal)
       signal.throwIfAborted()
 

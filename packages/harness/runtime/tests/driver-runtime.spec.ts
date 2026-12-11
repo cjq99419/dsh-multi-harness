@@ -457,4 +457,140 @@ describe('DriverAgentFactory and DriverAgent (independent of AgentLoop and LlmRu
     expect(reset.status).toBe('needs-auth')
     expect(reset.config).toEqual({ hasApiKey: false })
   })
+
+  it('forwards image and file attachments from ctx.attachments and bridges approval requests', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(AgentRegistry)
+
+    const imgBytes = new Uint8Array([137, 80, 78, 71])
+    ctx.provide('attachments', {
+      imageHostPath: () => '/tmp/dsh-att/img-1.png',
+      fileHostPath: () => '/tmp/dsh-att/notes.md',
+      readImage: async (ref: { mediaType: string }) => ({
+        ref,
+        data: imgBytes,
+      }),
+    } as never)
+
+    const approvalRequests: Array<{ toolName: string; reason: string }> = []
+    ctx.provide('approval', {
+      request: async (req: { toolName: string; reason: string }) => {
+        approvalRequests.push({ toolName: req.toolName, reason: req.reason })
+        return 'allowed-once'
+      },
+    } as never)
+
+    const modelProj = await ctx.sessionProjections.register(modelSelectionProjectionDefinition)
+    const inboxProj = await ctx.sessionProjections.register(driverInboxProjectionDefinition)
+    const store = new HarnessSessionStore()
+
+    let receivedInput: HarnessTurnInput | undefined
+    const fake = makeFakeDriver({
+      id: 'codex',
+      displayName: 'Codex',
+      async *eventsPerTurn(input) {
+        receivedInput = input
+        const now = Date.now()
+        yield {
+          type: 'approval-request',
+          protocolVersion: HARNESS_PROTOCOL_VERSION,
+          time: now,
+          requestId: 'codex-req-1',
+          turnId: input.turnId,
+          callId: 'call-shell-1',
+          name: 'shell',
+          input: { command: 'ls -la' },
+          description: 'List directory',
+          options: [
+            { id: 'accept', label: '允许', kind: 'allow' },
+            { id: 'decline', label: '拒绝', kind: 'deny' },
+          ],
+        }
+        yield {
+          type: 'message/delta',
+          protocolVersion: HARNESS_PROTOCOL_VERSION,
+          time: now,
+          turnId: input.turnId,
+          messageId: 'm1',
+          block: 'text',
+          delta: 'Got attachments',
+        }
+        yield {
+          type: 'turn/ended',
+          protocolVersion: HARNESS_PROTOCOL_VERSION,
+          time: now,
+          turnId: input.turnId,
+          reason: 'completed',
+        }
+      },
+    })
+
+    const factory = new DriverAgentFactory(ctx, fake.driver, store, modelProj, inboxProj)
+    ctx.agents.registerFactory('codex', {
+      factory,
+      ownsSession: sessionId => factory.ownsSession(sessionId),
+    })
+
+    const sessionId = brandString<SessionId>('session-att-1')
+    const handle = await ctx.agents.create({
+      sessionId,
+      factory: 'codex',
+      meta: { cwd: process.cwd() },
+      agentOptions: { provider: 'codex', model: 'default' },
+    })
+
+    handle.agent.followup(createUserMessage({
+      content: [
+        { type: 'text', text: 'Check these' },
+        {
+          type: 'image',
+          attachment: {
+            attachmentId: brandString('att-img-1') as never,
+            mediaType: 'image/png',
+            bytes: imgBytes.byteLength,
+            width: 10,
+            height: 10,
+            name: 'screenshot.png',
+          },
+        },
+        {
+          type: 'file',
+          attachment: {
+            attachmentId: brandString('att-file-1') as never,
+            bytes: 42,
+            name: 'notes.md',
+          },
+        },
+      ],
+      source: { kind: 'user' },
+    }))
+    await handle.agent.whenIdle()
+
+    expect(receivedInput?.text).toBe('Check these')
+    expect(receivedInput?.attachments).toEqual([
+      {
+        kind: 'image',
+        mediaType: 'image/png',
+        name: 'screenshot.png',
+        path: '/tmp/dsh-att/img-1.png',
+        data: imgBytes,
+      },
+      {
+        kind: 'file',
+        name: 'notes.md',
+        path: '/tmp/dsh-att/notes.md',
+      },
+    ])
+    expect(approvalRequests).toEqual([
+      { toolName: 'shell', reason: 'List directory\nCommand: ls -la' },
+    ])
+    expect(fake.approvals).toEqual([
+      { requestId: 'codex-req-1', optionId: 'accept' },
+    ])
+
+    await handle.dispose()
+    await factory.dispose()
+  })
 })
