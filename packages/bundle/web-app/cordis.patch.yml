@@ -498,6 +498,11 @@
     - id: ui-agent-preset
       name: '@deepseek-ai/dsh-client-ui-agent-preset'
 
+    # Independent multi-harness runtime (Claude Code, Codex, Antigravity)
+    # mounting separate AgentFactory implementations and browser UI controls.
+    - id: harness-runtime
+      name: '@deepseek-ai/dsh-harness-runtime'
+
     # Region-local More menus: pin or unpin plugin launchers and start a
     # plugin draft.
     - id: entry-customization

@@ -54,9 +54,6 @@ function validateSessionHeader(id: SessionId, input: unknown): SessionHeader {
   if (record.agentPreset !== undefined && typeof record.agentPreset !== 'string') {
     throw new Error('session header agentPreset must be a string')
   }
-  if (record.harness !== undefined && typeof record.harness !== 'string') {
-    throw new Error('session header harness must be a string')
-  }
   return deepFreeze(record as unknown as SessionHeader)
 }
 
@@ -569,6 +566,5 @@ export function buildSessionHeader(id: SessionId, meta?: SessionHeaderMeta): Ses
     ...meta?.origin === undefined ? {} : { origin: meta.origin },
     ...meta?.delegationDepth === undefined ? {} : { delegationDepth: meta.delegationDepth },
     ...meta?.agentPreset === undefined ? {} : { agentPreset: meta.agentPreset },
-    ...meta?.harness === undefined ? {} : { harness: meta.harness },
   }
 }

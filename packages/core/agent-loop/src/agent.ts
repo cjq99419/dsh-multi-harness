@@ -19,12 +19,11 @@ import type {
   RequestErrorAction,
 } from '@deepseek-ai/dsh-agent'
 import { AgentModel, agentEvents, assembleContextFor } from '@deepseek-ai/dsh-agent'
-import type { GenerateOptions, LlmCallConfig, Message, PreparedLlmCall, ToolCallBlock } from '@deepseek-ai/dsh-llm'
+import type { GenerateOptions, LlmCallConfig, Message, PreparedLlmCall } from '@deepseek-ai/dsh-llm'
 import {
   LlmError,
   createAssistantMessage,
   createDeveloperMessage,
-  createToolResultMessage,
   errorChain,
   markAgentLoopRequest,
 } from '@deepseek-ai/dsh-llm'
@@ -73,21 +72,6 @@ type PreparedStep =
     /** Admission shared by the step's declarations and dispatch; the turn disposes it after the step. */
     toolSet: ResolvedToolSet
   }
-
-/** No native tool admission for a Session whose harness owns its own loop. */
-const EMPTY_TOOL_SET: ResolvedToolSet = Object.freeze({
-  dispose: () => {},
-  view: () => new Map(),
-})
-
-/** No DSH system prompt or tool declarations for a harness-owned Session. */
-const EMPTY_ASSEMBLY: PromptAssembly = {
-  sections: [],
-  contexts: [],
-  variables: {},
-  tools: [],
-  systemUpdates: () => [],
-}
 
 /** Remove adapter-derived values before plugins propose the next request config. */
 function requestProposal(header: EpochHeader): LlmCallConfig {
@@ -199,10 +183,6 @@ export class ReactLoopAgent implements Agent {
   }
 
   inject(input: UserMessage): void {
-    // External harnesses own their prompt, sandbox, and policy context; DSH-internal
-    // notices (such as approval policy transitions) must not queue a spurious extra step.
-    const sourceKind: string = input.source.kind
-    if (!this.nativeContext && sourceKind !== 'user' && sourceKind !== 'schedule') return
     this.send(input, 'next-step', false)
   }
 
@@ -303,11 +283,6 @@ export class ReactLoopAgent implements Agent {
     }
   }
 
-  /** Whether this Session's harness delegates its native pipeline to DSH. */
-  private get nativeContext(): boolean {
-    return this.loopCtx.agents.capabilitiesOf(this.session.header.harness).nativeContext
-  }
-
   private async preStep(target: InboxTarget, position: { turn: number; step: number }): Promise<PreparedStep> {
     /* v8 ignore next -- private callers establish the running phase before proposing a step */
     if (this.phase.kind !== 'running') throw new Error(`agent "${this.id}": pre-step outside running phase`)
@@ -317,13 +292,6 @@ export class ReactLoopAgent implements Agent {
     if (selection === undefined) {
       throw new Error(`agent "${this.id}" has no provider/model: set AgentOptions.provider and AgentOptions.model or record a model selection`)
     }
-    // The shared shell owns session, turns, and transcript only. A harness
-    // that declares `nativeContext: false` owns its own prompt, tools, and
-    // context, so the DSH pipeline - including the whole `agent/pre-step`
-    // plugin waterfall - never runs for it.
-    if (!this.nativeContext) {
-      return { kind: 'enter', messages: claimed, assembly: EMPTY_ASSEMBLY, selection, toolSet: EMPTY_TOOL_SET }
-    }
     const toolSet = await this.loopCtx.tools.resolve({ agent: this, modelSelection: selection, signal })
     try {
       const assembly = await this.loopCtx.systemPrompt.assemble({ ...assembleContextFor(this, signal), modelSelection: selection, toolSet })
@@ -331,7 +299,8 @@ export class ReactLoopAgent implements Agent {
       const decision = await this.dispatch.waterfall(
         'agent/pre-step', { messages: claimed, ...position, signal, modelSelection: selection },
         (): Promise<PreStepDecision> => {
-          const context = this.runtimeContext.project(renderContextSections(assembly))
+          const sections = renderContextSections(assembly)
+          const context = this.runtimeContext.project(sections)
           return Promise.resolve<PreStepDecision>({
             kind: 'enter',
             messages: context === undefined ? claimed : [...claimed, context],
@@ -466,18 +435,14 @@ export class ReactLoopAgent implements Agent {
     signal.throwIfAborted()
 
     const { assembly } = decision
-    const nativeContext = this.nativeContext
     let firstAttempt = true
     while (true) {
       const { config, preparedCall } = await this.prepareRequest(turn, step, decision.selection, signal)
-      const currentContext = nativeContext
-        ? this.loopCtx.systemPrompt.refreshContext(assembly, {
-          ...assembleContextFor(this, signal), modelSelection: decision.selection,
-        })
-        : EMPTY_ASSEMBLY
-      const context = nativeContext
-        ? this.runtimeContext.project(renderContextSections(currentContext))
-        : undefined
+      const currentContext = this.loopCtx.systemPrompt.refreshContext(assembly, {
+        ...assembleContextFor(this, signal), modelSelection: decision.selection,
+      })
+      const sections = renderContextSections(currentContext)
+      const context = this.runtimeContext.project(sections)
       signal.throwIfAborted()
       const startsRequestSeries = firstAttempt && decision.startsRequestSeries === true
       let contextAdmitted = false
@@ -608,34 +573,8 @@ export class ReactLoopAgent implements Agent {
         )
         if (finish.kind === 'max-tokens') return { kind: 'max-tokens' }
 
-        const toolCalls = message.content.filter((block): block is ToolCallBlock => block.type === 'tool-call')
+        const toolCalls = message.content.filter(block => block.type === 'tool-call')
         if (toolCalls.length === 0) return { kind: 'completed' }
-        if (preparedCall?.toolExecution === 'adapter') {
-          // The route's own agent loop already ran these tools. Record the
-          // advertised calls and their reported outcomes, then finish the turn
-          // instead of dispatching the harness tool executor.
-          const outcomes = new Map(
-            this.loopCtx.llm.takeExternalToolResults(request.provider, request.sessionId)
-              .map(outcome => [String(outcome.callId), outcome]),
-          )
-          for (const call of toolCalls) {
-            const outcome = outcomes.get(String(call.id))
-            const callSeq = this.session.append('tool/call', {
-              turn, step, callId: call.id, name: call.name, arguments: call.arguments,
-            }).seq
-            this.session.append('tool/result', {
-              turn, step,
-              message: createToolResultMessage({
-                callId: call.id,
-                content: outcome !== undefined && outcome.content.length > 0
-                  ? outcome.content
-                  : [{ type: 'text', text: 'Completed inside the external harness.' }],
-                isError: outcome?.isError === true,
-              }),
-            }, { surfaceOp: 'append', sourceEventSeqs: [callSeq] })
-          }
-          return { kind: 'completed' }
-        }
         const maxParallelToolCalls = this.loopCtx.agentLoop.config.maxParallelToolCalls.get()
         try {
           const result = await this.loopCtx.tools.execute({

@@ -266,8 +266,6 @@ export interface SessionCreateRequest {
   readonly sessionId?: SessionId
   /** Preset the Session runs, replacing a reused Session's recorded preset; the configured default when omitted. */
   readonly agentPreset?: string
-  /** Agent driver/harness for this Session; the standard loop when omitted. */
-  readonly harness?: string
 }
 
 /** Session creation response value. */
@@ -276,13 +274,6 @@ export interface SessionCreateValue {
   readonly sessionId: SessionId
   /** Preset the Session runs, when the deployment composes a preset roster. */
   readonly agentPreset?: string
-  /** Agent driver/harness that created this Session, when it is not the standard loop. */
-  readonly harness?: string
-}
-
-/** Request for one Session's harness-scoped model catalog. */
-export interface SessionModelCatalogRequest {
-  readonly sessionId: SessionId
 }
 
 /** Session model-selection request. */

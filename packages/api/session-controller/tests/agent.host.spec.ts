@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
-import type { Agent, CreateAgentOptions } from '@deepseek-ai/dsh-agent'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import { agentPresetProjectionDefinition } from '@deepseek-ai/dsh-agent-preset-registry'
 import SessionStore, { SESSION_FORMAT_VERSION, type SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionHeader } from '@deepseek-ai/dsh-session'
@@ -252,27 +252,6 @@ describe('ApiSession creation', () => {
     await expect(child.agents.resolveAgent(childMeta.id)).resolves.toMatchObject({
       error: { code: 'session/agent-busy' },
     })
-  })
-
-  it('passes the requested harness to the routing factory and records it', async () => {
-    const { ctx, agents } = await harness()
-    const seen: CreateAgentOptions[] = []
-    ctx.agents.registerFactory('echo', {
-      async createAgent(_ownerCtx, options) {
-        seen.push(options)
-        const session = ctx.sessions.create(options.sessionId, options.meta === undefined ? {} : { meta: options.meta })
-        return { agent: { id: session.id, session } as never, dispose: async () => {} }
-      },
-      async resume() { throw new Error('resume should not be called') },
-    })
-    const cwd = mkdtempSync(join(tmpdir(), 'dsh-session-controller-harness-'))
-    tempDirs.push(cwd)
-    const created = await agents.createSession({ cwd, harness: 'echo', reusable: () => true })
-    expect(seen).toHaveLength(1)
-    expect(seen[0]?.harness).toBe('echo')
-    expect(seen[0]?.meta?.harness).toBe('echo')
-    expect(created.harness).toBe('echo')
-    expect(created.agent.session.header.harness).toBe('echo')
   })
 
   it('surfaces directory creation failure', async () => {

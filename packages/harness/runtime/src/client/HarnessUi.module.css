@@ -1,0 +1,104 @@
+.row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--dsh-border-subtle, rgba(255, 255, 255, 0.12));
+  background: var(--dsh-surface-subtle, rgba(255, 255, 255, 0.04));
+  color: var(--dsh-text-primary, inherit);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.chip:hover:not(:disabled) {
+  background: var(--dsh-surface-hover, rgba(255, 255, 255, 0.08));
+  border-color: var(--dsh-border-default, rgba(255, 255, 255, 0.2));
+}
+
+.chip:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.chevron {
+  opacity: 0.7;
+  flex-shrink: 0;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--dsh-border-subtle, rgba(255, 255, 255, 0.12));
+  background: var(--dsh-surface-subtle, rgba(255, 255, 255, 0.04));
+  color: var(--dsh-text-secondary, inherit);
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.modelTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--dsh-text-secondary, inherit);
+  font-size: 13px;
+  cursor: pointer;
+  max-width: 240px;
+  white-space: nowrap;
+}
+
+.modelTrigger:hover:not(:disabled) {
+  background: var(--dsh-surface-hover, rgba(255, 255, 255, 0.06));
+  color: var(--dsh-text-primary, inherit);
+}
+
+.modelTrigger:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.modelName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.effortCaption {
+  font-size: 11px;
+  opacity: 0.65;
+}
+
+.menuEmpty {
+  padding: 8px 12px;
+  font-size: 12px;
+  color: var(--dsh-text-secondary, rgba(255, 255, 255, 0.65));
+}
+
+.retryBtn {
+  margin-left: 8px;
+  padding: 2px 6px;
+  border: 1px solid var(--dsh-border-default, rgba(255, 255, 255, 0.2));
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}

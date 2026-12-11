@@ -59,7 +59,6 @@ import type {
   SessionRenameValue,
   SessionSearchRequest,
   SessionSearchValue,
-  SessionModelCatalogRequest,
   SessionSelectModelRequest,
   SessionSelectModelValue,
   SessionProjectionsRequest,
@@ -318,31 +317,6 @@ export class SessionController extends TypertRemoteService {
   @Remote('modelCatalog')
   modelCatalog(): Promise<ModelCatalog> {
     return buildModelCatalog(this.ctx)
-  }
-
-  /**
-   * Describe the models available to one Session's harness. Standard Sessions
-   * exclude every harness-owned provider; harness Sessions see only their own.
-   * @param request - target Session.
-   * @returns provider-grouped models scoped to the harness declaration.
-   */
-  @Remote('modelCatalogFor')
-  async modelCatalogFor(request: SessionModelCatalogRequest): Promise<ModelCatalog> {
-    const session = this.ctx.sessions.get(request.sessionId)
-    if (session === undefined) {
-      return buildModelCatalog(this.ctx, undefined, { excludeProviders: this.ctx.agents.modelProviders() })
-    }
-    const harness = session.header.harness
-    const capabilities = this.ctx.agents.capabilitiesOf(harness)
-    if (capabilities.modelProvider !== undefined) {
-      const catalog = await buildModelCatalog(this.ctx, undefined, { includeProviders: [capabilities.modelProvider] })
-      const group = catalog.groups[0]
-      const firstModel = group?.models[0]
-      return group === undefined || firstModel === undefined
-        ? catalog
-        : { ...catalog, default: { provider: group.id, model: firstModel.id } }
-    }
-    return buildModelCatalog(this.ctx, undefined, { excludeProviders: this.ctx.agents.modelProviders() })
   }
 
   /**

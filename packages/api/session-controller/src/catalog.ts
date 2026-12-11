@@ -11,30 +11,17 @@ import type {
   ModelSelection,
 } from './types.ts'
 
-/** Restrict one catalog build to a harness's own provider scope. */
-export interface ModelCatalogFilter {
-  /** Providers to include; empty or absent means every provider. */
-  readonly includeProviders?: readonly string[]
-  /** Providers to exclude after inclusion; harness-owned routes are excluded from standard Sessions. */
-  readonly excludeProviders?: readonly string[]
-}
-
 /**
  * Build the browser model catalog without requiring a Session.
  * @param ctx - Host context carrying the live LLM registry.
  * @param defaultSelection - deployment default used before a Session selects a model.
- * @param filter - optional provider scope for one harness.
  * @returns successful non-empty provider groups and isolated provider failures.
  */
 export async function buildModelCatalog(
   ctx: Context,
   defaultSelection: ModelSelection = ctx.agentDefaultModel.currentSelection(),
-  filter: ModelCatalogFilter = {},
 ): Promise<ModelCatalog> {
-  const include = new Set(filter.includeProviders ?? [])
-  const exclude = new Set(filter.excludeProviders ?? [])
   const providers = ctx.llm.listProviders()
-    .filter(provider => (include.size === 0 || include.has(provider.id)) && !exclude.has(provider.id))
   const catalog = await Promise.all(providers.map(async (provider) => {
     try {
       const models = await ctx.llm.listModels(provider.id)

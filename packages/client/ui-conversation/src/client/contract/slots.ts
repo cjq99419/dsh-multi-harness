@@ -296,8 +296,6 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
     'conversation.hero.brand.mark': { kind: 'single'; scope: 'root'; owner: HeroBrandMarkOwnerProps }
     /** Agent-preset control staged for a New Session. */
     'conversation.hero.agentPreset': { kind: 'single'; scope: 'session-maybe'; owner: HeroAgentPresetOwnerProps }
-    /** Agent-driver/harness control for a New Session; picking starts the session under that driver. */
-    'conversation.hero.harness': { kind: 'single'; scope: 'session-maybe' }
     /** Compact options right-aligned in the New Session row after the workspace and preset controls; rendered only with a Session. */
     'conversation.hero.options': { kind: 'list'; scope: 'session' }
     /**
@@ -388,7 +386,6 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
         'conversation.hero.brand.mark': { kind: 'single'; scope: 'root' }
         'conversation.hero.workspace': { kind: 'single'; scope: 'root' }
         'conversation.hero.agentPreset': { kind: 'single'; scope: 'session-maybe' }
-        'conversation.hero.harness': { kind: 'single'; scope: 'session-maybe' }
         'conversation.hero.options': { kind: 'list'; scope: 'session' }
       }
       inject: ConversationInjected
@@ -490,11 +487,7 @@ export type WorkspaceSessionAdopter = (sessionId: SessionId) => void
  * Session shown before, and calls `adopt` with it in the same step. A pick the owner no longer wants resolves
  * without calling `adopt`; a pick that failed rejects, and the owner reports the failure.
  */
-export type WorkspaceSelectedHandler = (
-  workspaceId: WorkspaceId,
-  adopt: WorkspaceSessionAdopter,
-  options?: { readonly harness?: string },
-) => Promise<void>
+export type WorkspaceSelectedHandler = (workspaceId: WorkspaceId, adopt: WorkspaceSessionAdopter) => Promise<void>
 
 /** Business callbacks injected into the main Conversation shell. */
 export interface ConversationShellInjected {

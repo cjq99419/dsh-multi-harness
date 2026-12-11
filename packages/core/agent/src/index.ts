@@ -84,15 +84,9 @@ export interface CreateAgentOptions {
     readonly origin?: 'subagent'
     readonly delegationDepth?: number
     readonly agentPreset?: string
-    /** Durable agent-driver/harness identity; absent means the standard loop. */
-    readonly harness?: string
   }
-  /**
-   * Agent driver/harness route for this creation. Overrides `meta.harness`;
-   * absent selects the standard loop. Every harness must be registered through
-   * {@link AgentRegistry.registerFactory} before creation.
-   */
-  readonly harness?: string
+  /** Named {@link AgentFactory} registered via {@link AgentRegistry.registerFactory}; absent selects `'standard'`. */
+  readonly factory?: string
   /** Exact fork-inherited prefix length when the session metadata sets `isSeeded`. */
   readonly inheritedEventCount?: SessionLogOffset
   /**
@@ -146,8 +140,8 @@ export interface CreateAgentOptions {
 export interface ResumeAgentOptions {
   /** The persisted session id to load and use as the live agent/session identity. */
   readonly resumeSessionId: SessionId
-  /** Agent driver/harness route read from the persisted session header; absent selects the standard loop. */
-  readonly harness?: string
+  /** Named {@link AgentFactory} to handle this resume; absent consults registered ownership predicates, then `'standard'`. */
+  readonly factory?: string
   /** Route fallback and output controls; see {@link AgentOptions} for live accessor semantics. */
   readonly agentOptions?: AgentOptions
   /** Optional creation-only cancellation signal for persistence load/setup; detached before return. */
@@ -181,28 +175,6 @@ export interface ResumeAgentOptions {
 export interface AgentHandle {
   agent: Agent
   dispose(): Promise<void>
-}
-
-/**
- * Capabilities a harness implementation declares to the shared session shell.
- * The shell owns session persistence, inbox, turns, and transcript events;
- * the harness owns its agent loop and native context.
- */
-export interface HarnessCapabilities {
-  /**
-   * Whether this harness runs the loop's DSH-native pipeline: system prompt,
-   * tools, pre-step context plugins, and runtime context. DSH's standard loop
-   * declares true; external harnesses such as Claude Code and Codex declare
-   * false and own their own prompt, tools, and context.
-   */
-  readonly nativeContext: boolean
-  /**
-   * Provider route this harness owns for model selection. Standard DSH leaves
-   * it absent; external harnesses name the route their models are served by.
-   * The Session model catalog is scoped by this declaration, never by a
-   * client-side provider-name convention.
-   */
-  readonly modelProvider?: string
 }
 
 /**
@@ -246,13 +218,25 @@ export interface AgentFactory {
    * @returns the owned handle after setup, both announcements, and loop start complete.
    */
   resume(ownerCtx: Context, options: ResumeAgentOptions): Promise<AgentHandle>
-  /**
-   * Capabilities this driver declares to the shared session shell. Omit for
-   * the standard default: `standard` owns the native DSH pipeline, any other
-   * harness is external and owns its own context.
-   */
-  readonly capabilities?: HarnessCapabilities
 }
+
+/** Registration record for a named {@link AgentFactory}. */
+export interface AgentFactoryRegistration {
+  /** Independent creation and resume factory implementation. */
+  readonly factory: AgentFactory
+  /**
+   * Optional persisted-session ownership predicate consulted by
+   * {@link AgentRegistry.resume} when the caller omits `options.factory`.
+   * Return `true` when this factory owns `sessionId`.
+   */
+  readonly ownsSession?: (sessionId: SessionId) => Promise<boolean> | boolean
+}
+
+/** Built-in factory id registered by {@link AgentRegistry.setFactory}. */
+export const DEFAULT_AGENT_FACTORY = 'standard'
+
+/** Valid pattern for registered agent factory identifiers. */
+const FACTORY_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,31}$/
 
 /** Thrown when create/resume is called before an agent factory is registered. */
 const NO_FACTORY_MESSAGE = 'no agent factory registered (load an agent-loop plugin)'
@@ -278,7 +262,7 @@ interface InitiatorRun {
 /** Plain holder prevents Cordis from tracing the factory field before the caller context is known. */
 interface FactorySlot {
   readonly target: AgentFactory
-  readonly capabilities: HarnessCapabilities
+  readonly ownsSession?: (sessionId: SessionId) => Promise<boolean> | boolean
 }
 
 /**
@@ -298,7 +282,6 @@ export class AgentRegistry extends Service {
 
   private turnBoundaryProjectionHandle!: ProjectionHandle<TurnBoundaryProjection>
   private store = new Map<SessionId, AgentEntry>()
-  /** One factory per harness; `standard` is the default loop. */
   private readonly factories = new Map<string, FactorySlot>()
   private readonly initiators = new AsyncLocalStorage<Agent | undefined>()
   private readonly initiatorRuns = new AsyncLocalStorage<InitiatorRun>()
@@ -426,34 +409,40 @@ export class AgentRegistry extends Service {
    *   yield it directly — exact identity nests the teardown in order.
    */
   setFactory(factory: AgentFactory): () => void {
-    return this.registerFactory('standard', factory)
+    return this.registerFactory(DEFAULT_AGENT_FACTORY, factory)
   }
 
   /**
-   * Register a non-default agent driver for one harness name. The standard loop
-   * keeps `standard`; drivers such as Claude Code or Codex register their own
-   * harness and are selected per create/resume. Throws if the harness already
-   * has a factory; the returned disposer clears only that registration.
-   * @param harness - lowercase driver identity stored in the session header.
-   * @param factory - the driver's creation factory.
-   * @returns the effect disposer for this registration.
+   * Register an independent {@link AgentFactory} under a stable factory id.
+   * The default loop uses {@link DEFAULT_AGENT_FACTORY} via {@link setFactory};
+   * additional factories register their own ids and are selected per
+   * {@link create} or {@link resume}. Throws if the id is invalid or already
+   * registered. Returns the exact Cordis effect disposer.
+   * @param id - lowercase factory identifier (`[a-z0-9][a-z0-9-]{0,31}`).
+   * @param registration - factory implementation or registration record with optional session ownership predicate.
+   * @returns the disposer that clears this factory registration.
    */
-  registerFactory(harness: string, factory: AgentFactory): () => void {
-    if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(harness)) {
-      throw new Error(`agent harness '${harness}' must match [a-z0-9][a-z0-9-]{0,31}`)
+  registerFactory(id: string, registration: AgentFactory | AgentFactoryRegistration): () => void {
+    if (!FACTORY_ID_PATTERN.test(id)) {
+      throw new Error(`agent factory '${id}' must match [a-z0-9][a-z0-9-]{0,31}`)
     }
+    const factory = 'factory' in registration ? registration.factory : registration
+    const ownsSession = 'factory' in registration ? registration.ownsSession : undefined
     const dispose = this.ctx.effect(() => {
-      if (this.factories.has(harness)) throw new Error(`an agent factory is already registered for harness '${harness}'`)
+      if (this.factories.has(id)) {
+        throw new Error(
+          id === DEFAULT_AGENT_FACTORY
+            ? 'an agent factory is already registered'
+            : `an agent factory is already registered for '${id}'`,
+        )
+      }
       // Avoid stacking two Cordis shadow layers when a caller passes a Service
       // already read through a context. Calls are re-traced through their
       // actual owner context below.
       const target = (factory as AgentFactory & { [symbols.original]?: AgentFactory })[symbols.original] ?? factory
-      this.factories.set(harness, {
-        target,
-        capabilities: factory.capabilities ?? { nativeContext: harness === 'standard' },
-      })
-      return () => { this.factories.delete(harness) }
-    }, `agents.registerFactory(${harness})`)
+      this.factories.set(id, { target, ...(ownsSession === undefined ? {} : { ownsSession }) })
+      return () => { this.factories.delete(id) }
+    }, id === DEFAULT_AGENT_FACTORY ? 'agents.setFactory()' : `agents.registerFactory(${id})`)
     // The exact cordis effect disposer (the agents.register() convention): a
     // caller's composite effect can yield it for in-order teardown; the
     // loop's constructor effect returns it directly, identity-nesting the
@@ -463,41 +452,44 @@ export class AgentRegistry extends Service {
   }
 
   /**
-   * Capabilities declared by the driver registered for one harness. The
-   * standard loop defaults to the native DSH pipeline; an unregistered or
-   * external harness defaults to owning its own context.
-   * @param harness - harness identity recorded on the session.
-   * @returns the driver's declared capabilities.
+   * List registered agent factory ids in registration order.
+   * @returns snapshot of registered factory identifiers.
    */
-  capabilitiesOf(harness: string | undefined): HarnessCapabilities {
-    const id = harness ?? 'standard'
-    return this.factories.get(id)?.capabilities ?? { nativeContext: id === 'standard' }
+  listFactories(): readonly string[] {
+    return [...this.factories.keys()]
   }
 
   /**
-   * Provider routes owned by external harnesses. A standard Session's model
-   * catalog excludes these, so one harness's models never leak into another.
-   * @returns declared model providers in registration order.
+   * Check whether a named agent factory is currently registered.
+   * @param id - factory identifier to query.
+   * @returns true when a factory is registered for `id`.
    */
-  modelProviders(): string[] {
-    return [...this.factories.values()].flatMap(slot =>
-      slot.capabilities.modelProvider === undefined ? [] : [slot.capabilities.modelProvider])
+  hasFactory(id: string): boolean {
+    return this.factories.has(id)
   }
 
-  /** Return the factory for one harness, failing closed when it is not mounted. */
-  private requireFactory(harness: string): FactorySlot {
-    const slot = this.factories.get(harness)
+  /** Return the active creation factory for `id`, failing closed when unregistered. */
+  private requireFactory(id: string): FactorySlot {
+    const slot = this.factories.get(id)
     if (slot === undefined) {
-      throw new Error(harness === 'standard'
-        ? NO_FACTORY_MESSAGE
-        : `no agent factory registered for harness '${harness}' (load its driver plugin)`)
+      throw new Error(
+        id === DEFAULT_AGENT_FACTORY
+          ? NO_FACTORY_MESSAGE
+          : `no agent factory registered for '${id}'`,
+      )
     }
     return slot
   }
 
-  /** Harness identity selected for one create call. */
-  private harnessOf(options: CreateAgentOptions): string {
-    return options.harness ?? options.meta?.harness ?? 'standard'
+  /** Resolve which registered factory should handle a resume without an explicit id. */
+  private async resolveResumeFactory(sessionId: SessionId, signal?: AbortSignal): Promise<FactorySlot> {
+    for (const [id, slot] of this.factories) {
+      if (id === DEFAULT_AGENT_FACTORY || slot.ownsSession === undefined) continue
+      signal?.throwIfAborted()
+      if (await slot.ownsSession(sessionId)) return slot
+    }
+    signal?.throwIfAborted()
+    return this.requireFactory(DEFAULT_AGENT_FACTORY)
   }
 
   /**
@@ -515,7 +507,7 @@ export class AgentRegistry extends Service {
     // explicitly. This preserves AgentLoop's dependency origin while binding
     // its effects to ownerCtx; plain factories receive ownerCtx as an explicit
     // capability and need no Cordis tracker magic.
-    const { target } = this.requireFactory(this.harnessOf(options))
+    const { target } = this.requireFactory(options.factory ?? DEFAULT_AGENT_FACTORY)
     const receiver = getTraceable(ownerCtx, target)
     // oxlint-disable-next-line typescript/unbound-method -- Reflect.apply intentionally supplies the caller-traced receiver
     return Reflect.apply(target.createAgent, receiver, [ownerCtx, options])
@@ -530,7 +522,9 @@ export class AgentRegistry extends Service {
    */
   async resume(options: ResumeAgentOptions): Promise<AgentHandle> {
     const ownerCtx = this.ctx
-    const { target } = this.requireFactory(options.harness ?? 'standard')
+    const { target } = options.factory !== undefined
+      ? this.requireFactory(options.factory)
+      : await this.resolveResumeFactory(options.resumeSessionId, options.signal)
     const receiver = getTraceable(ownerCtx, target)
     // oxlint-disable-next-line typescript/unbound-method -- Reflect.apply intentionally supplies the caller-traced receiver
     return Reflect.apply(target.resume, receiver, [ownerCtx, options])

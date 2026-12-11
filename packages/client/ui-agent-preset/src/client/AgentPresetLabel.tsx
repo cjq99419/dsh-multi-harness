@@ -16,7 +16,6 @@ import { IconAgentPresetOutlineRegular } from '@deepseek-ai/dsh-client-ui-primit
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry/types'
 import type { AgentPresetSettingsState } from './settings-store.ts'
-import { harnessLabelFromProvider } from './HarnessChip.tsx'
 import { presetDisplayText } from './locales.ts'
 import css from './AgentPresetLabel.module.css'
 
@@ -44,33 +43,17 @@ export type AgentPresetLabelProps =
 export function AgentPresetLabel({
   sessionId, useSessions, useAgentPresets, load, t,
 }: AgentPresetLabelProps) {
-  const { preset, harnessLabel } = useSessions((state) => {
-    const projections = state.byId[sessionId]?.projectionValues
-    const presetValue = projections?.agentPreset
-    const modelSelection = projections?.modelSelection as
-      { readonly next?: { readonly provider?: string } | null; readonly lastUsed?: { readonly provider?: string } | null } | undefined
-    const provider = modelSelection?.next?.provider ?? modelSelection?.lastUsed?.provider
-    return {
-      preset: typeof presetValue === 'string' ? presetValue : undefined,
-      harnessLabel: harnessLabelFromProvider(provider),
-    }
+  const preset = useSessions((state) => {
+    const value = state.byId[sessionId]?.projectionValues?.agentPreset
+    return typeof value === 'string' ? value : undefined
   })
   const options = useAgentPresets(state => state.options)
 
   useEffect(() => {
     // Deployments that compose no presets never label anything, so the roster
     // is only worth a request once a session reports one.
-    if (harnessLabel === undefined && preset !== undefined) void load()
-  }, [harnessLabel, preset, load])
-
-  if (harnessLabel !== undefined) {
-    return (
-      <span className={css.label} title={harnessLabel}>
-        <IconAgentPresetOutlineRegular size={14} className={css.icon} />
-        {harnessLabel}
-      </span>
-    )
-  }
+    if (preset !== undefined) void load()
+  }, [preset, load])
 
   if (preset === undefined) return null
 

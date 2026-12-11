@@ -156,16 +156,6 @@ export type ContentBlockType = keyof ContentBlockMap
 /** Any known content block, derived from {@link ContentBlockMap}; switch on `type` and fall through unknowns (merge-extensible). */
 export type ContentBlock = ContentBlockMap[ContentBlockType]
 
-/** One model-requested tool call an adapter executed itself, correlated by call id. */
-export interface ExternalToolOutcome {
-  /** Provider-issued call id of the tool call this outcome answers. */
-  readonly callId: ToolCallId
-  /** Result content the external harness reported. */
-  readonly content: readonly ContentBlock[]
-  /** Whether the external harness reported the invocation as failed. */
-  readonly isError?: boolean
-}
-
 /**
  * Why a model response stopped.
  * Merge-extensible so adapters can surface provider-specific reasons.
@@ -472,12 +462,6 @@ export interface LlmResolvedModelInfo extends LlmModelInfo {
   systemPromptUpdate?: SystemPromptUpdate
   /** Declared mid-conversation tool declaration handling; absent means every request declares the complete tool list. */
   toolUpdate?: ToolUpdate
-  /**
-   * Tool execution owner. `'adapter'` means the route runs its own agent loop
-   * and executes model-requested tool calls itself; the harness records their
-   * outcomes instead of dispatching its tool executor. Absent means native.
-   */
-  toolExecution?: 'adapter'
 }
 
 /**

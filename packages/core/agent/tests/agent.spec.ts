@@ -385,40 +385,44 @@ describe('AgentRegistry factory seam', () => {
     expect(states.get(raw!)).toEqual(['create', 'resume'])
   })
 
-  it('routes create and resume by harness and keeps standard as the default', async () => {
+  it('registers multiple named factories and routes create and resume cleanly', async () => {
     const ctx = new Context()
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(AgentRegistry)
     const standard = stubFactory()
-    const echo = stubFactory()
+    const external = stubFactory()
+    const owned = new Set<SessionId>([brandString<SessionId>('ext-1')])
+
     ctx.agents.setFactory(standard.factory)
-    ctx.agents.registerFactory('echo', echo.factory)
+    const disposeExternal = ctx.agents.registerFactory('external', {
+      factory: external.factory,
+      ownsSession: sessionId => Promise.resolve(owned.has(sessionId)),
+    })
 
-    await ctx.agents.create({ sessionId: brandString<SessionId>('std-s') })
-    expect(standard.calls.create).toHaveLength(1)
-    expect(echo.calls.create).toHaveLength(0)
+    expect(ctx.agents.listFactories()).toEqual(['standard', 'external'])
+    expect(ctx.agents.hasFactory('external')).toBe(true)
+    expect(() => ctx.agents.registerFactory('BAD ID', external.factory)).toThrow(/must match/)
+    expect(() => ctx.agents.registerFactory('external', external.factory)).toThrow(/already registered/)
 
-    await ctx.agents.create({ sessionId: brandString<SessionId>('echo-s'), harness: 'echo' })
-    expect(echo.calls.create).toHaveLength(1)
-    expect(standard.calls.create).toHaveLength(1)
+    await ctx.agents.create({ sessionId: brandString<SessionId>('std-1') })
+    await ctx.agents.create({ sessionId: brandString<SessionId>('ext-1'), factory: 'external' })
+    expect(standard.calls.create.map(c => c.options.sessionId)).toEqual(['std-1'])
+    expect(external.calls.create.map(c => c.options.sessionId)).toEqual(['ext-1'])
 
-    await ctx.agents.create({ sessionId: brandString<SessionId>('meta-s'), meta: { harness: 'echo' } })
-    expect(echo.calls.create).toHaveLength(2)
+    // Resume without explicit factory consults ownsSession, then falls back to standard.
+    await ctx.agents.resume({ resumeSessionId: brandString<SessionId>('ext-1') })
+    await ctx.agents.resume({ resumeSessionId: brandString<SessionId>('std-1') })
+    expect(external.calls.resume.map(c => c.options.resumeSessionId)).toEqual(['ext-1'])
+    expect(standard.calls.resume.map(c => c.options.resumeSessionId)).toEqual(['std-1'])
 
-    await ctx.agents.resume({ resumeSessionId: brandString<SessionId>('echo-r'), harness: 'echo' })
-    expect(echo.calls.resume).toHaveLength(1)
-    expect(standard.calls.resume).toHaveLength(0)
-  })
+    // Explicit factory wins and unregistered factories fail closed.
+    await ctx.agents.resume({ resumeSessionId: brandString<SessionId>('std-1'), factory: 'external' })
+    expect(external.calls.resume.map(c => c.options.resumeSessionId)).toEqual(['ext-1', 'std-1'])
+    await expect(ctx.agents.create({ sessionId: brandString<SessionId>('x'), factory: 'missing' }))
+      .rejects.toThrow(/no agent factory registered for 'missing'/)
 
-  it('fails closed for an unknown harness and a duplicate registration', async () => {
-    const ctx = new Context()
-    await ctx.plugin(SessionProjectionRegistry)
-    await ctx.plugin(AgentRegistry)
-    ctx.agents.setFactory(stubFactory().factory)
-    ctx.agents.registerFactory('echo', stubFactory().factory)
-    await expect(ctx.agents.create({ sessionId: brandString<SessionId>('x'), harness: 'missing' }))
-      .rejects.toThrow(/no agent factory registered for harness 'missing'/)
-    expect(() => ctx.agents.registerFactory('echo', stubFactory().factory)).toThrow(/already registered for harness 'echo'/)
-    expect(() => ctx.agents.registerFactory('Bad Harness', stubFactory().factory)).toThrow(/must match/)
+    disposeExternal()
+    expect(ctx.agents.listFactories()).toEqual(['standard'])
+    expect(ctx.agents.hasFactory('external')).toBe(false)
   })
 })

@@ -61,8 +61,6 @@ export interface ApiSessionCreateRequest {
   readonly cwd: string
   /** Preset the Session runs; the configured default when omitted. */
   readonly agentPreset?: string
-  /** Agent driver/harness for this Session; the standard loop when omitted. */
-  readonly harness?: string
   /**
    * Placement rule the caller owns, such as Workspace membership and archive state.
    * @param sessionId - existing Session named by the request.
@@ -77,8 +75,6 @@ export interface ApiSessionCreated {
   readonly agent: Agent
   /** Preset the Session ran when the request finished, before a later request for the same identity; absent without a roster. */
   readonly agentPreset: string | undefined
-  /** Agent driver/harness recorded on the Session, absent for the standard loop. */
-  readonly harness?: string
 }
 
 /** Resolved preset and pre-publication Agent setup for one create or resume. */
@@ -233,9 +229,7 @@ export class ApiSessionAgentController {
    */
   async createSession(request: ApiSessionCreateRequest): Promise<ApiSessionCreated> {
     const named = request.sessionId
-    if (named === undefined) {
-      return this.created(await this.createMinted(request.cwd, await this.composeAgent(request.agentPreset), request.harness))
-    }
+    if (named === undefined) return this.created(await this.createMinted(request.cwd, await this.composeAgent(request.agentPreset)))
     return this.inOrder(named, async () => this.created(await this.claim(named, request)))
   }
 
@@ -347,26 +341,18 @@ export class ApiSessionAgentController {
         throw new ApiSessionCwdConflict(live.id, request.cwd, live.session.header.cwd)
       }
       const composition = await this.composeAgent(request.agentPreset)
-      // Omitted harness means the standard loop. Never let a standard create
-      // reuse a live Session owned by another harness (or vice versa).
-      const requestedHarness = request.harness ?? 'standard'
-      if (requestedHarness !== (live.session.header.harness ?? 'standard')) {
-        return this.createMinted(request.cwd, composition, request.harness)
-      }
-      return await this.reuseLive(live, request, composition) ?? this.createMinted(request.cwd, composition, request.harness)
+      return await this.reuseLive(live, request, composition) ?? this.createMinted(request.cwd, composition)
     }
     let observation: SessionObservation
     try {
       observation = await this.ctx.sessionQuery.observeSession(sessionId)
     } catch (error: unknown) {
       if (!(error instanceof SessionQueryError) || error.code !== 'SESSION_QUERY_SESSION_NOT_FOUND') throw error
-      return this.createAgent(sessionId, request.cwd, await this.composeAgent(request.agentPreset), request.harness)
+      return this.createAgent(sessionId, request.cwd, await this.composeAgent(request.agentPreset))
     }
     let reusable: boolean
-    let recordedHarness = 'standard'
     {
       using observed = observation
-      recordedHarness = observed.header.harness ?? 'standard'
       if (hasApiSessionSubagentOwner({ header: observed.header })) {
         throw new ApiSessionSubagentOwnership(sessionId)
       }
@@ -376,20 +362,16 @@ export class ApiSessionAgentController {
       reusable = request.reusable(sessionId) && !observed.events.some(event => event.type === 'turn/start')
     }
     const composition = await this.composeAgent(request.agentPreset)
-    const requestedHarness = request.harness ?? 'standard'
-    if (!reusable || requestedHarness !== recordedHarness) {
-      return this.createMinted(request.cwd, composition, request.harness)
-    }
+    if (!reusable) return this.createMinted(request.cwd, composition)
     this.assertPresetApplicable(sessionId, request.agentPreset)
     try {
       return (await this.ctx.agents.resume({
         resumeSessionId: sessionId,
-        harness: recordedHarness,
         agentOptions: this.agentOptions(),
         setup: this.reuseSetup(composition),
       })).agent
     } catch (error: unknown) {
-      if (error instanceof ApiSessionStartedSinceObserved) return this.createMinted(request.cwd, composition, request.harness)
+      if (error instanceof ApiSessionStartedSinceObserved) return this.createMinted(request.cwd, composition)
       if (!(error instanceof Error) || error.name !== 'SessionAlreadyOwnedError') throw error
       // Another resume in this process may hold the writer for the Agent it published.
       return this.ctx.agents.get(sessionId) === undefined
@@ -445,24 +427,14 @@ export class ApiSessionAgentController {
   }
 
   private created(agent: Agent): ApiSessionCreated {
-    const harness = agent.session.header.harness
-    return {
-      agent,
-      agentPreset: this.presetForSession(agent.session),
-      ...(harness === undefined ? {} : { harness }),
-    }
+    return { agent, agentPreset: this.presetForSession(agent.session) }
   }
 
-  private createMinted(cwd: string, composition: ApiSessionComposition, harness?: string): Promise<Agent> {
-    return this.createAgent(brandString<SessionId>(`session-${randomUUID()}`), cwd, composition, harness)
+  private createMinted(cwd: string, composition: ApiSessionComposition): Promise<Agent> {
+    return this.createAgent(brandString<SessionId>(`session-${randomUUID()}`), cwd, composition)
   }
 
-  private async createAgent(
-    sessionId: SessionId,
-    cwd: string,
-    composition: ApiSessionComposition,
-    harness?: string,
-  ): Promise<Agent> {
+  private async createAgent(sessionId: SessionId, cwd: string, composition: ApiSessionComposition): Promise<Agent> {
     try {
       await mkdir(cwd, { recursive: true })
     } catch (error: unknown) {
@@ -471,11 +443,9 @@ export class ApiSessionAgentController {
     return (await this.ctx.agents.create({
       sessionId,
       agentOptions: this.agentOptions(),
-      harness: harness ?? 'standard',
       meta: {
         cwd: await this.canonical(cwd),
         ...(composition.agentPreset === undefined ? {} : { agentPreset: composition.agentPreset }),
-        ...(harness === undefined ? {} : { harness }),
       },
       setup: composition.setup,
     })).agent

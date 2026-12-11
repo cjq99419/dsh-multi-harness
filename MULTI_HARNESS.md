@@ -1,53 +1,44 @@
-# DSH Multi Harness
+# DSH Multi Harness Architecture
 
-DSH Multi Harness (`dsh-multi-harness`) is an unofficial community fork of [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) that adds a generic harness contract and independent Claude Code and Codex drivers while keeping the DSH native Chat UI.
+DSH Multi Harness extends upstream DeepSeek Harness (DSH) so multiple external agent harnesses (Claude Code, Codex, Antigravity, and any future `HarnessDriver`) run side by side with DSH's native Standard loop — while keeping the upstream DSH core virtually untouched.
 
-## Architecture
+## Design Invariant: Single Kernel Seam, Pure Plugin Runtime
+
+Compared to upstream DSH, **the only kernel change** is extending `@deepseek-ai/dsh-agent`'s `AgentRegistry` from a single factory slot (`setFactory`) to a multi-factory registry (`registerFactory` + `ownsSession` resume routing):
 
 ```text
-DSH native Chat UI
-        │  DSH turn/step/assistant/tool/approval/title events
-        ▼
-NativeHarnessAdapter
-        │  HarnessDriver / HarnessEvent contract
-        ├── ClaudeCodeDriver   (Claude Agent SDK)
-        ├── CodexDriver        (codex exec --json)
-        └── AntigravityDriver  (agy -p --output-format stream-json)
+DSH Shell (Web/Desktop UI, SessionController, SessionStore, Workspace, Approval)
+                          │
+                          │ depends only on @deepseek-ai/dsh-agent
+                          │ (AgentRegistry / AgentFactory / Agent)
+         ┌────────────────┴────────────────┐
+         ▼                                 ▼
+packages/core/agent-loop           packages/harness/runtime (standalone Cordis plugin)
+(100% upstream, 0 diff)             ├─ Host: DriverAgentFactory (implements AgentFactory)
+ └─ ReactLoopAgent                  │   ├─ DriverAgent (implements Agent directly)
+     └─ ctx.llm / tools / prompt    │   ├─ HarnessSessionStore (ctx.storageDomain)
+                                    │   └─ HarnessRuntimeService (@Remote namespace 'harness')
+                                    │       ├─ ClaudeCodeDriver (@deepseek-ai/dsh-harness-claude-code)
+                                    │       ├─ CodexDriver (@deepseek-ai/dsh-harness-codex)
+                                    │       └─ AntigravityDriver (@deepseek-ai/dsh-harness-antigravity)
+                                    └─ Client: mounts ./remote via ctx.remote.$mount()
+                                        ├─ conversation.hero.agentPreset (HarnessChip + conditional Standard preset)
+                                        ├─ conversation.input.model (per-harness model catalog)
+                                        └─ conversation.session.header.actions (external harness badge)
 ```
 
-The standard DSH loop remains the default `Standard (DSH)` harness. External harnesses own their
-models, prompt/context, tools, approvals, permissions, commands and durable native session state;
-the shared layer owns session identity, persistence, transport, cancellation and event rendering.
+### Zero-Diff Upstream Packages
 
-## Packages added by this fork
+Because external harnesses implement `AgentFactory` + `Agent` independently instead of running inside `ReactLoopAgent` or posing as fake `LlmAdapter`s:
 
-- `packages/harness/interface` — versioned driver/session/event/kernel contracts and UI manifest.
-- `packages/harness/claude-code` — black-box Claude Agent SDK driver.
-- `packages/harness/codex` — black-box Codex CLI driver.
-- `packages/harness/antigravity` — black-box Antigravity CLI (`agy`) driver.
-- `packages/harness/kernel` — durable generic session kernel.
-- `packages/harness/standard` — DSH ACP driver for the generic harness service.
-- `packages/harness/web` — development-only generic HTTP/SSE surface, not a product entry.
-- `packages/core/agent-loop/src/native-harness-adapter.ts` — native DSH UI bridge for the new drivers.
+- `packages/core/agent-loop`: **0 diff** vs upstream (no `nativeContext` skip branches, no driver imports).
+- `packages/llm/llm`: **0 diff** vs upstream (no `toolExecution: 'adapter'` hooks, no model pollution in `ctx.llm`).
+- `packages/core/session` & `packages/session/session-format*`: **0 diff** vs upstream (session bindings and native `driverSessionId`s are persisted in `ctx.storageDomain`).
+- `packages/api/session-controller` & `packages/api/remotes`: **0 diff** vs upstream.
+- `packages/client/ui-agent-preset`, `ui-conversation`, `ui-model-selection`, `ui-workspace`: **0 diff** vs upstream.
 
-## Permission mapping
+## Adding a New External Harness Driver
 
-DSH permission presets map dynamically onto each external harness (including live mid-turn updates):
-
-| DSH preset | Claude Code | Codex | Antigravity (`agy`) |
-|---|---|---|---|
-| `read-only` | `plan` | `-s read-only` | `--mode plan` |
-| `workspace-write` | `acceptEdits` | `--approve-for-me` | `--mode accept-edits` |
-| `auto` | `auto` | `workspace-write` | `--mode auto` |
-| `danger-full-access` | `bypassPermissions` | `--dangerously-bypass-approvals-and-sandbox` | `--dangerously-skip-permissions` |
-
-## Status
-
-Claude Code, Codex, and Antigravity (`agy`) all implement the shared `HarnessDriver` / `HarnessSession` / `HarnessEvent` interface through `NativeHarnessAdapter`, with live streaming deltas, multi-turn native session resume, dynamic permission preset sync, approval/AskUserQuestion bridging (Claude Code), and clean UI harness badges. See `packages/harness/interface/NATIVE_PARITY.md`.
-
-## Build
-
-The fork’s whale mark appears in the native sidebar, browser tabs, and app launcher icons. Desktop tile SVGs live in `apps/desktop/resources/`. After changing the tiles, export their corresponding PNGs and run `pnpm --filter @deepseek-ai/dsh-web-frontend run render:app-icons` and `pnpm --dir apps/desktop run render:tray-icon` to refresh the Web install and Windows tray assets.
-
-Follow the upstream developer instructions. The additional workspace packages are picked up by the
-existing `pnpm run build` and desktop packaging flow.
+1. Implement `HarnessDriver` from `@deepseek-ai/dsh-harness-interface` in a new package under `packages/harness/<name>/`.
+2. Pass an instance into `HarnessRuntimeService` (or call `ctx.harnessRuntime.mountDriver(driver)` from your own Cordis plugin).
+3. It automatically gains an independent `DriverAgentFactory`, `DriverAgent`, durable `driverSessionId` cold resume across restarts, per-driver model discovery/selection, permission preset bridging, approval/question bridging, and UI controls.

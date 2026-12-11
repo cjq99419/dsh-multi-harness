@@ -23,7 +23,6 @@ export interface SessionFormatHeader extends SessionFormatJsonObject {
   readonly origin?: 'subagent'
   readonly delegationDepth: number
   readonly agentPreset?: string
-  readonly harness?: string
 }
 
 /** One decoded logical Session event. */

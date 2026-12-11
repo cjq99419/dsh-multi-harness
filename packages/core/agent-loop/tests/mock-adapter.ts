@@ -1,12 +1,4 @@
-import type {
-  ExternalToolOutcome,
-  GenerateOptions,
-  LlmModelReasoningInfo,
-  LlmResolvedModelInfo,
-  StreamChunk,
-  SystemPromptUpdate,
-  ToolUpdate,
-} from '@deepseek-ai/dsh-llm'
+import type { GenerateOptions, LlmModelReasoningInfo, LlmResolvedModelInfo, StreamChunk, SystemPromptUpdate, ToolUpdate } from '@deepseek-ai/dsh-llm'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { type ToolCallId, LlmAdapter } from '@deepseek-ai/dsh-llm'
 
@@ -84,10 +76,6 @@ export class MockAdapter extends LlmAdapter {
   systemPromptUpdate?: SystemPromptUpdate
   /** Declared tool update mode of every route this adapter serves. */
   toolUpdate?: ToolUpdate
-  /** Declared tool execution owner of every route this adapter serves. */
-  toolExecution?: 'adapter'
-  /** Outcomes reported by {@link takeExternalToolResults}. */
-  externalToolResults: ExternalToolOutcome[] = []
 
   constructor(
     private script: (StreamChunk[] | ((options: GenerateOptions) => StreamChunk[]) | 'hang' | 'hang-slow' | HangAfter)[],
@@ -109,12 +97,7 @@ export class MockAdapter extends LlmAdapter {
       ...this.defaultMaxTokens === undefined ? {} : { defaultMaxTokens: this.defaultMaxTokens },
       ...this.systemPromptUpdate === undefined ? {} : { systemPromptUpdate: this.systemPromptUpdate },
       ...this.toolUpdate === undefined ? {} : { toolUpdate: this.toolUpdate },
-      ...this.toolExecution === undefined ? {} : { toolExecution: this.toolExecution },
     })
-  }
-
-  override takeExternalToolResults(): readonly ExternalToolOutcome[] {
-    return this.externalToolResults
   }
 
   async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {

@@ -1,0 +1,275 @@
+/**
+ * Unit and integration tests for independent DriverAgentFactory, DriverAgent,
+ * permission bridging, chronological multi-step tool streaming, and cold resume.
+ */
+
+import { Context } from '@deepseek-ai/cordis'
+import { AgentRegistry, modelSelectionProjectionDefinition } from '@deepseek-ai/dsh-agent'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import {
+  HARNESS_PROTOCOL_VERSION,
+  type HarnessApprovalDecision,
+  type HarnessDriver,
+  type HarnessEvent,
+  type HarnessModelCatalog,
+  type HarnessSession,
+  type HarnessSessionCreate,
+  type HarnessSessionResume,
+  type HarnessSessionState,
+  type HarnessTurnInput,
+} from '@deepseek-ai/dsh-harness-interface'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { SessionStore, type SessionId } from '@deepseek-ai/dsh-session'
+import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
+import { describe, expect, it } from 'vitest'
+import { DriverAgentFactory } from '../src/driver-agent-factory.ts'
+import { driverInboxProjectionDefinition } from '../src/driver-inbox.ts'
+import {
+  buildClaudeAskUserAnswers,
+  formatHarnessApprovalReason,
+  parseClaudeAskUserQuestions,
+  permissionModeFor,
+} from '../src/permissions.ts'
+import { HarnessSessionStore } from '../src/store.ts'
+
+function makeFakeDriver(options: {
+  id?: string
+  displayName?: string
+  eventsPerTurn: (input: HarnessTurnInput, session: FakeSession) => AsyncIterable<HarnessEvent>
+}): {
+  driver: HarnessDriver
+  created: HarnessSessionCreate[]
+  resumed: HarnessSessionResume[]
+  permissionChanges: string[]
+  modelChanges: string[]
+  approvals: HarnessApprovalDecision[]
+} {
+  const created: HarnessSessionCreate[] = []
+  const resumed: HarnessSessionResume[] = []
+  const permissionChanges: string[] = []
+  const modelChanges: string[] = []
+  const approvals: HarnessApprovalDecision[] = []
+
+  const makeSession = (initialState: HarnessSessionState): FakeSession => {
+    const session: FakeSession = {
+      sessionId: initialState.driverSessionId ?? 'native-1',
+      state: initialState,
+      send: input => options.eventsPerTurn(input, session),
+      approve: async (decision) => { approvals.push(decision) },
+      selectModel: async (sel) => { modelChanges.push(sel.model) },
+      setPermissionMode: async (mode) => { permissionChanges.push(mode) },
+      interrupt: async () => {},
+      close: async () => {},
+    }
+    return session
+  }
+
+  const driver: HarnessDriver = {
+    id: options.id ?? 'fake-harness',
+    displayName: options.displayName ?? 'Fake Harness',
+    capabilities: {
+      prompt: true,
+      tools: true,
+      approvals: true,
+      permissions: true,
+      models: true,
+      commands: false,
+      skills: false,
+      title: false,
+      reasoning: true,
+      usage: true,
+      resume: true,
+      partialMessages: true,
+      mcp: false,
+      subagents: false,
+    },
+    models: async (): Promise<HarnessModelCatalog> => ({
+      models: [{ id: 'fake-model-1', name: 'Fake Model 1', default: true }],
+      default: { model: 'fake-model-1' },
+    }),
+    create: async (input) => {
+      created.push(input)
+      return makeSession({
+        driverSessionId: 'native-session-xyz',
+        cwd: input.cwd,
+        ...(input.model === undefined ? {} : { model: input.model }),
+        ...(input.permissionMode === undefined ? {} : { permissionMode: input.permissionMode }),
+      })
+    },
+    resume: async (input) => {
+      resumed.push(input)
+      return makeSession(input.state)
+    },
+  }
+
+  return { driver, created, resumed, permissionChanges, modelChanges, approvals }
+}
+
+type FakeSession = HarnessSession
+
+describe('DriverAgentFactory and DriverAgent (independent of AgentLoop and LlmRuntime)', () => {
+  it('runs a multi-step streaming turn with tool call/result, usage, and ignores internal inject notices', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(AgentRegistry)
+
+    const modelProj = await ctx.sessionProjections.register(modelSelectionProjectionDefinition)
+    const inboxProj = await ctx.sessionProjections.register(driverInboxProjectionDefinition)
+    const store = new HarnessSessionStore()
+
+    const fake = makeFakeDriver({
+      id: 'claude-code',
+      displayName: 'Claude Code',
+      async *eventsPerTurn(input) {
+        const now = Date.now()
+        yield {
+          type: 'message/delta',
+          protocolVersion: HARNESS_PROTOCOL_VERSION,
+          time: now,
+          turnId: input.turnId,
+          messageId: 'm1',
+          block: 'reasoning',
+          delta: 'Checking workspace...',
+        }
+        yield {
+          type: 'tool/call',
+          protocolVersion: HARNESS_PROTOCOL_VERSION,
+          time: now,
+          turnId: input.turnId,
+          callId: 'call-1',
+          name: 'Bash',
+          input: { command: 'echo ok' },
+        }
+        yield {
+          type: 'tool/result',
+          protocolVersion: HARNESS_PROTOCOL_VERSION,
+          time: now,
+          turnId: input.turnId,
+          callId: 'call-1',
+          content: 'ok',
+        }
+        yield {
+          type: 'message/delta',
+          protocolVersion: HARNESS_PROTOCOL_VERSION,
+          time: now,
+          turnId: input.turnId,
+          messageId: 'm2',
+          block: 'text',
+          delta: 'All done!',
+        }
+        yield {
+          type: 'usage',
+          protocolVersion: HARNESS_PROTOCOL_VERSION,
+          time: now,
+          inputTokens: 120,
+          outputTokens: 30,
+        }
+        yield {
+          type: 'turn/ended',
+          protocolVersion: HARNESS_PROTOCOL_VERSION,
+          time: now,
+          turnId: input.turnId,
+          reason: 'completed',
+        }
+      },
+    })
+
+    const factory = new DriverAgentFactory(ctx, fake.driver, store, modelProj, inboxProj)
+    ctx.agents.registerFactory('claude-code', {
+      factory,
+      ownsSession: sessionId => factory.ownsSession(sessionId),
+    })
+
+    const sessionId = brandString<SessionId>('session-driver-1')
+    const handle = await ctx.agents.create({
+      sessionId,
+      factory: 'claude-code',
+      meta: { cwd: process.cwd(), agentPreset: 'standard' },
+      agentOptions: { provider: 'claude-code', model: 'fake-model-1' },
+    })
+
+    // External harness factory strips DSH agentPreset so upstream AgentPresetLabel stays hidden.
+    expect(handle.agent.session.header.agentPreset).toBeUndefined()
+
+    // Internal DSH notices injected into DriverAgent are ignored (never trigger spurious work).
+    handle.agent.inject(createUserMessage({
+      content: [{ type: 'text', text: 'internal approval policy notice' }],
+      source: { kind: 'system' } as never,
+    }))
+    expect(handle.agent.inbox.nextStep).toHaveLength(0)
+
+    const streamFrames: string[] = []
+    ctx.on('agent/assistant-stream', ({ frame }) => {
+      streamFrames.push(frame.type)
+    })
+
+    handle.agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'Run echo ok' }],
+      source: { kind: 'user' },
+    }))
+    await handle.agent.whenIdle()
+
+    // Verify chronological two-step transcript: step 1 (reasoning + tool call + tool result), step 2 (final text).
+    const events = handle.agent.session.snapshotEvents()
+    const types = events.map(e => e.type)
+    expect(types).toContain('turn/start')
+    expect(types).toContain('user/message')
+    expect(types).toContain('tool/result')
+    expect(types).toContain('turn/end')
+    expect(events.filter(e => e.type === 'assistant/message')).toHaveLength(2)
+    expect(events.filter(e => e.type === 'step/start')).toHaveLength(2)
+    expect(streamFrames).toContain('start')
+    expect(streamFrames).toContain('chunk')
+    expect(streamFrames).toContain('end')
+
+    // Native driver session id was persisted in HarnessSessionStore for cold resume.
+    const stored = store.get(sessionId)
+    expect(stored?.harness).toBe('claude-code')
+    expect(stored?.driverSessionId).toBe('native-session-xyz')
+    expect(factory.ownsSession(sessionId)).toBe(true)
+
+    await handle.dispose()
+    await factory.dispose()
+  })
+
+  it('translates permission presets, approval reasons, and Claude AskUserQuestion cleanly', () => {
+    expect(permissionModeFor('claude-code', 'danger-full-access')).toBe('bypassPermissions')
+    expect(permissionModeFor('claude-code', 'read-only')).toBe('plan')
+    expect(permissionModeFor('claude-code', 'workspace-write')).toBe('acceptEdits')
+    expect(permissionModeFor('codex', 'read-only')).toBe('read-only')
+    expect(permissionModeFor('codex', 'danger-full-access')).toBe('danger-full-access')
+    expect(permissionModeFor('antigravity', 'danger-full-access')).toBe('yolo')
+    expect(permissionModeFor('antigravity', 'read-only')).toBe('plan')
+    expect(permissionModeFor('antigravity', 'workspace-write')).toBe('auto-edit')
+
+    const reason = formatHarnessApprovalReason({
+      type: 'approval-request',
+      protocolVersion: HARNESS_PROTOCOL_VERSION,
+      time: Date.now(),
+      requestId: 'r1',
+      turnId: 't1',
+      name: 'Bash',
+      input: { command: 'rm -rf ./tmp' },
+      options: [],
+    })
+    expect(reason).toContain('Command: rm -rf ./tmp')
+
+    const parsed = parseClaudeAskUserQuestions({
+      questions: [
+        {
+          question: 'Pick a language',
+          header: 'Language',
+          options: [{ label: 'TypeScript', description: 'Typed JS' }, { label: 'Python' }],
+          multiSelect: false,
+        },
+      ],
+    })
+    expect(parsed?.items).toHaveLength(1)
+    expect(parsed?.items[0]?.question).toBe('Pick a language')
+    const updated = buildClaudeAskUserAnswers(parsed!, {
+      answers: [{ id: 'q_0', selected: ['TypeScript'] }],
+    })
+    expect(updated['answers']).toEqual({ 'Pick a language': 'TypeScript' })
+  })
+})

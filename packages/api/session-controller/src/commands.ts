@@ -137,7 +137,6 @@ export class SessionCommandController {
         ...(request.sessionId === undefined ? {} : { sessionId: request.sessionId }),
         cwd,
         ...(request.agentPreset === undefined ? {} : { agentPreset: request.agentPreset }),
-        ...(request.harness === undefined ? {} : { harness: request.harness }),
         reusable: sessionId => !this.ctx.workspaceRegistry.archivedSessionIds.includes(sessionId)
           && (workspace === undefined || workspace.sessionIds.includes(sessionId)),
       })
@@ -156,11 +155,7 @@ export class SessionCommandController {
         )
       }
     }
-    return {
-      sessionId,
-      ...(created.agentPreset === undefined ? {} : { agentPreset: created.agentPreset }),
-      ...(created.harness === undefined ? {} : { harness: created.harness }),
-    }
+    return { sessionId, ...(created.agentPreset === undefined ? {} : { agentPreset: created.agentPreset }) }
   }
 
   /**
@@ -172,25 +167,6 @@ export class SessionCommandController {
     const agent = await this.resolveAgent(request.sessionId)
     return this.agents.serializeImageAdmission(agent, async () => {
       try {
-        const harness = agent.session.header.harness
-        const capabilities = this.ctx.agents.capabilitiesOf(harness)
-        const harnessProvider = harness === undefined || harness === 'standard'
-          ? undefined
-          : capabilities.modelProvider
-        if (harnessProvider !== undefined && request.provider !== harnessProvider) {
-          throw new RemoteError(
-            'session/model-unavailable',
-            `harness "${harness}" only selects ${harnessProvider} models`,
-            { provider: request.provider, model: request.model },
-          )
-        }
-        if (harnessProvider === undefined && this.ctx.agents.modelProviders().includes(request.provider)) {
-          throw new RemoteError(
-            'session/model-unavailable',
-            'the standard loop cannot select a harness-owned model',
-            { provider: request.provider, model: request.model },
-          )
-        }
         await this.requireModel(request)
         const selected: AgentModelSelection = {
           provider: request.provider,
@@ -201,14 +177,11 @@ export class SessionCommandController {
         }
         await this.ctx.llm.resolveCallConfig(selected)
         agent.model.select(selected)
-        // A harness-owned route is not a sensible default for standard Sessions.
-        if (harnessProvider === undefined) {
-          void this.ctx.agentDefaultModel.saveSelection(selected).catch((error: unknown) => {
-            this.ctx.logger.warn(
-              `session-controller: model selection changed for the Session but the default was not saved: ${String(error)}`,
-            )
-          })
-        }
+        void this.ctx.agentDefaultModel.saveSelection(selected).catch((error: unknown) => {
+          this.ctx.logger.warn(
+            `session-controller: model selection changed for the Session but the default was not saved: ${String(error)}`,
+          )
+        })
         return { selected: { ...selected } }
       } catch (error) {
         if (remoteErrorOf(error) !== undefined) throw error
@@ -309,14 +282,12 @@ export class SessionCommandController {
         seed,
         parentSource: { sessionId: request.sessionId, endSeq },
         inheritedEventCount: SessionLogOffset(boundary + 1),
-        harness: source.header.harness ?? 'standard',
         meta: {
           ...(source.header.cwd === undefined ? {} : { cwd: source.header.cwd }),
           isSeeded: true,
           ...(composition.agentPreset === undefined
             ? {}
             : { agentPreset: composition.agentPreset }),
-          ...(source.header.harness === undefined ? {} : { harness: source.header.harness }),
         },
         agentOptions: { provider, model },
         setup: composition.setup,

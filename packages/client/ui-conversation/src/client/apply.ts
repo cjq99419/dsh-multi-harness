@@ -115,7 +115,6 @@ interface WorkspaceNavigation {
   openWorkspace(
     workspaceId: Parameters<ConversationShellInjected['openWorkspace']>[0],
     beforeOpen: (sessionId: SessionId) => void,
-    options?: Parameters<ConversationShellInjected['openWorkspace']>[2],
   ): Promise<void>
 }
 
@@ -332,7 +331,7 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
   })
 
   const shellInjected: ConversationShellInjected = {
-    openWorkspace: (workspaceId, adopt, options) => workspaceNavigation.openWorkspace(workspaceId, adopt, options),
+    openWorkspace: (workspaceId, adopt) => workspaceNavigation.openWorkspace(workspaceId, adopt),
   }
 
   const registerConversationRoot = () => slots.register({
@@ -355,7 +354,6 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
       'conversation.hero.brand.mark': { kind: 'single', scope: 'root' },
       'conversation.hero.workspace': { kind: 'single', scope: 'root' },
       'conversation.hero.agentPreset': { kind: 'single', scope: 'session-maybe' },
-      'conversation.hero.harness': { kind: 'single', scope: 'session-maybe' },
       'conversation.hero.options': { kind: 'list', scope: 'session' },
     },
     slots: {
