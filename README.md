@@ -37,7 +37,7 @@ pnpm run build
 pnpm dsh web
 ```
 
-`pnpm run build` prepares the repository artifacts. `pnpm dsh web` uses those built artifacts without rebuilding, starts the Web UI at `http://127.0.0.1:3080` by default, and opens it in the default browser for a local launch. Pass `--no-open` to run the server without opening a browser. See [Web UI guide](docs/user/guide/index.md).
+`pnpm run build` prepares the repository artifacts. `pnpm dsh web` uses those built artifacts without rebuilding, starts the Web UI at `http://127.0.0.1:3080` by default, prints a signed `http://127.0.0.1:<port>/?token=...` entry URL to stdout, and opens it in the default browser for a local launch. Pass `--no-open` to run the server without opening a browser and open the printed `?token=...` URL (bare `/` returns HTTP 401 until authenticated). See [Web UI guide](docs/user/guide/index.md).
 
 To launch or package the desktop app (`DSH Multi Harness`):
 

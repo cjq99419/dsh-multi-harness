@@ -41,7 +41,7 @@ pnpm run build
 pnpm dsh web
 ```
 
-`pnpm run build` 会准备仓库产物。`pnpm dsh web` 会直接使用这些已构建产物，默认在 `http://127.0.0.1:3080` 启动 Web UI 并在本机打开默认浏览器。传入 `--no-open` 可仅运行服务器而不打开浏览器。详见 [Web UI 指南](docs/user/guide/index.zh.md)。
+`pnpm run build` 会准备仓库产物。`pnpm dsh web` 会直接使用这些已构建产物，默认在 `http://127.0.0.1:3080` 启动 Web UI、在终端打印带签名的 `http://127.0.0.1:<port>/?token=...` 访问链接并在本机打开默认浏览器。传入 `--no-open` 可仅运行服务器而不自动打开浏览器，随后通过终端打印的 `?token=...` 链接访问（未鉴权直接访问 `/` 会返回 HTTP 401）。详见 [Web UI 指南](docs/user/guide/index.zh.md)。
 
 启动或打包桌面端（`DSH Multi Harness`）：
 
