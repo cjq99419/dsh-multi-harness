@@ -19,6 +19,16 @@ export const en = {
   'model.effortLabel': 'Reasoning effort',
   'model.effortDefault': 'Default',
   'header.hint': 'Agent harness powering this session',
+  'settings.nav': 'Harnesses',
+  'settings.title': 'Agent harness environments',
+  'settings.intro': 'Detect local CLI installations, versions, and sign-in status for Claude Code, Codex, Antigravity, and DSH Standard.',
+  'settings.recheck': 'Re-check',
+  'settings.checking': 'Checking…',
+  'settings.pathLabel': 'CLI path:',
+  'settings.status.ready': 'Ready',
+  'settings.status.needsAuth': 'Sign-in required',
+  'settings.status.missing': 'Not installed',
+  'settings.status.error': 'Unavailable',
 } as const
 
 export type HarnessLocaleKey = keyof typeof en
@@ -36,6 +46,16 @@ export const zh: Record<HarnessLocaleKey, string> = {
   'model.effortLabel': '推理深度',
   'model.effortDefault': '默认',
   'header.hint': '当前会话所使用的 Agent 引擎',
+  'settings.nav': 'Agent 引擎',
+  'settings.title': '本地 Agent 引擎环境检测',
+  'settings.intro': '检测本机 Claude Code、Codex、Antigravity 与 DSH Standard 的 CLI 安装路径、版本及登录状态。',
+  'settings.recheck': '重新检测',
+  'settings.checking': '正在检测…',
+  'settings.pathLabel': 'CLI 路径：',
+  'settings.status.ready': '已就绪',
+  'settings.status.needsAuth': '需登录/配置',
+  'settings.status.missing': '未安装',
+  'settings.status.error': '不可用',
 }
 
 export const ja: Record<HarnessLocaleKey, string> = { ...en }

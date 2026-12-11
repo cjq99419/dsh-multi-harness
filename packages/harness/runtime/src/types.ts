@@ -105,6 +105,26 @@ export interface HarnessSessionBinding {
   readonly cwd?: string
 }
 
+/** Local environment & authentication diagnostics for one harness in Settings. */
+export interface HarnessEnvironmentStatus {
+  /** Stable factory identifier (`standard`, `claude-code`, `codex`, `antigravity`). */
+  readonly id: string
+  /** Display name of the harness. */
+  readonly name: string
+  /** Readiness state detected on the Host machine. */
+  readonly status: 'ready' | 'needs-auth' | 'missing' | 'error'
+  /** Resolved CLI executable path, when applicable. */
+  readonly executablePath?: string
+  /** Detected CLI/runtime version string, when available. */
+  readonly version?: string
+  /** Whether local authentication or API credentials were detected. */
+  readonly authenticated: boolean
+  /** Short human-readable summary of detected environment or auth state. */
+  readonly detail?: string
+  /** Actionable install/login guidance when status is not `'ready'`. */
+  readonly hint?: string
+}
+
 declare module '@deepseek-ai/dsh-typert-protocol' {
   interface RemoteErrorDetailsMap {
     'harness/not-found': { readonly harness: string }

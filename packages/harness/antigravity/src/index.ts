@@ -19,6 +19,7 @@ import { createInterface } from 'node:readline'
 import type {
   HarnessCapabilities,
   HarnessContentBlock,
+  HarnessDiagnostics,
   HarnessDriver,
   HarnessEvent,
   HarnessModel,
@@ -465,6 +466,56 @@ export class AntigravityDriver implements HarnessDriver {
       this.executable,
       input.state.driverSessionId !== undefined,
     )
+  }
+
+  async diagnose(signal?: AbortSignal): Promise<HarnessDiagnostics> {
+    const executable = this.executable ?? findAgy()
+    if (executable === undefined) {
+      return {
+        status: 'missing',
+        authenticated: false,
+        detail: 'agy CLI not found on PATH or ~/.local/bin/agy',
+        hint: 'Install Antigravity CLI (`agy`) and sign in before using this harness.',
+      }
+    }
+    const env = agyEnv()
+    const runProbe = (args: readonly string[], timeout: number): Promise<{ ok: boolean; stdout: string; stderr: string }> =>
+      new Promise((resolve) => {
+        execFile(
+          executable,
+          [...args],
+          { env, timeout, maxBuffer: 512 * 1024, ...(signal === undefined ? {} : { signal }) },
+          (error, stdout, stderr) => {
+            resolve({ ok: error === null, stdout: stdout.trim(), stderr: stderr.trim() })
+          },
+        )
+      })
+    const [verRes, modelsRes] = await Promise.all([
+      runProbe(['--version'], 6000),
+      runProbe(['models'], MODEL_LIST_TIMEOUT_MS),
+    ])
+    const version = verRes.ok && verRes.stdout !== '' ? verRes.stdout.split('\n')[0]?.trim() : undefined
+    if (!modelsRes.ok) {
+      const errText = modelsRes.stderr || modelsRes.stdout || 'Failed to query Antigravity models'
+      const needsAuth = /auth|login|sign in|credential|unauthenticated|token/i.test(errText)
+      return {
+        status: needsAuth ? 'needs-auth' : 'error',
+        executablePath: executable,
+        ...(version === undefined ? {} : { version }),
+        authenticated: false,
+        detail: errText.split('\n')[0]?.trim() ?? 'Antigravity CLI check failed',
+        hint: 'Run `agy` in a terminal to sign in and verify `agy models` works.',
+      }
+    }
+    const parsed = parseAgyModelsOutput(modelsRes.stdout)
+    const modelCount = parsed.filter(m => m.id !== 'default').length
+    return {
+      status: 'ready',
+      executablePath: executable,
+      ...(version === undefined ? {} : { version }),
+      authenticated: true,
+      detail: modelCount > 0 ? `Authenticated · ${modelCount} models available` : 'Authenticated',
+    }
   }
 
   private async availableModels(): Promise<readonly HarnessModel[]> {

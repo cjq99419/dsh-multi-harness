@@ -7,6 +7,7 @@
  * Everything the SDK does not expose is absent from `capabilities`.
  */
 
+import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -24,6 +25,7 @@ import type {
   HarnessApprovalRequest,
   HarnessCapabilities,
   HarnessContentBlock,
+  HarnessDiagnostics,
   HarnessDriver,
   HarnessEvent,
   HarnessModel,
@@ -561,6 +563,71 @@ export class ClaudeCodeDriver implements HarnessDriver {
       ...(input.permissionMode === undefined ? {} : { permissionMode: input.permissionMode }),
     }
     return new ClaudeCodeSession(sessionId, state, this.executable, true)
+  }
+
+  async diagnose(signal?: AbortSignal): Promise<HarnessDiagnostics> {
+    const executable = this.executable ?? findClaude()
+    if (executable === undefined) {
+      return {
+        status: 'missing',
+        authenticated: false,
+        detail: 'claude CLI not found on PATH or ~/.local/bin/claude',
+        hint: 'Install Claude Code CLI and run `claude` to sign in.',
+      }
+    }
+    const env = claudeEnv()
+    const runProbe = (args: readonly string[]): Promise<{ ok: boolean; stdout: string; stderr: string }> =>
+      new Promise((resolve) => {
+        execFile(
+          executable,
+          [...args],
+          { env, timeout: 6000, maxBuffer: 256 * 1024, ...(signal === undefined ? {} : { signal }) },
+          (error, stdout, stderr) => {
+            resolve({ ok: error === null, stdout: stdout.trim(), stderr: stderr.trim() })
+          },
+        )
+      })
+    const [verRes, authRes] = await Promise.all([runProbe(['--version']), runProbe(['auth', 'status'])])
+    const version = verRes.ok && verRes.stdout !== '' ? verRes.stdout.split('\n')[0]?.trim() : undefined
+    let loggedIn = false
+    let detail: string | undefined
+    if (authRes.stdout !== '') {
+      try {
+        const parsed = JSON.parse(authRes.stdout) as {
+          loggedIn?: boolean
+          authMethod?: string
+          apiProvider?: string
+        }
+        if (parsed.loggedIn === true) {
+          loggedIn = true
+          const parts = [parsed.authMethod, parsed.apiProvider].filter((v): v is string => typeof v === 'string' && v !== '')
+          detail = parts.length > 0 ? `Authenticated (${parts.join(' · ')})` : 'Authenticated'
+        }
+      } catch {
+        // Non-JSON output handled below.
+      }
+    }
+    if (!loggedIn && (env['ANTHROPIC_API_KEY'] || env['ANTHROPIC_AUTH_TOKEN'])) {
+      loggedIn = true
+      detail = 'Authenticated via environment API key'
+    }
+    if (!loggedIn) {
+      return {
+        status: 'needs-auth',
+        executablePath: executable,
+        ...(version === undefined ? {} : { version }),
+        authenticated: false,
+        detail: 'Claude Code CLI installed, but not signed in',
+        hint: 'Run `claude` in a terminal to complete sign-in, or configure ANTHROPIC_API_KEY.',
+      }
+    }
+    return {
+      status: 'ready',
+      executablePath: executable,
+      ...(version === undefined ? {} : { version }),
+      authenticated: true,
+      ...(detail === undefined ? {} : { detail }),
+    }
   }
 
   private async availableModels(): Promise<readonly ModelInfo[]> {

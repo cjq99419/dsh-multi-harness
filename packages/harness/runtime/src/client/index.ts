@@ -22,6 +22,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-model-selection/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
+import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import remote from '@deepseek-ai/dsh-harness-runtime/remote'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -33,6 +34,7 @@ import {
   type StandardPresetChoice,
 } from './HarnessHeroControls.tsx'
 import { HarnessModelSelect, type HarnessModelSelectInjected } from './HarnessModelSelect.tsx'
+import { HarnessSettingsSection, type HarnessSettingsSectionInjected } from './HarnessSettingsSection.tsx'
 import { de, en, es, fr, HARNESS_LOCALE_NS, ja, pt, ru, zh } from './locales.ts'
 import { HarnessClientStore } from './store.ts'
 
@@ -137,6 +139,21 @@ function registerUi(ctx: ClientContext): void {
       }
     },
   }, HarnessModelSelect))
+
+  ctx.slots.inject('settings.section', () => ctx.slots.register({
+    name: 'settings.section',
+    id: 'harnesses',
+    order: 15,
+    label: () => ctx.locale.bind(HARNESS_LOCALE_NS)('settings.nav'),
+    locale: HARNESS_LOCALE_NS,
+    inject: (): HarnessSettingsSectionInjected => ({
+      checkEnvironments: async () => {
+        const res = await ctx.remote.harness.checkEnvironments()
+        if (!res.ok) throw new Error(res.error.message)
+        return res.value
+      },
+    }),
+  }, HarnessSettingsSection))
 }
 
 /**

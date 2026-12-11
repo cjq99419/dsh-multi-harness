@@ -385,6 +385,22 @@ export interface HarnessSession {
   close(): Promise<void>
 }
 
+/** Health and local environment status reported by a driver. */
+export interface HarnessDiagnostics {
+  /** Overall readiness of this harness on the current host. */
+  readonly status: 'ready' | 'needs-auth' | 'missing' | 'error'
+  /** Resolved local CLI executable path, when applicable. */
+  readonly executablePath?: string
+  /** Detected CLI or runtime version string, when available. */
+  readonly version?: string
+  /** Whether local authentication or API credentials were detected. */
+  readonly authenticated?: boolean
+  /** Short summary of the detected auth/environment state. */
+  readonly detail?: string
+  /** Actionable setup or sign-in hint when status is not `'ready'`. */
+  readonly hint?: string
+}
+
 /** A harness implementation: the only surface the host needs. */
 export interface HarnessDriver {
   readonly id: HarnessId
@@ -395,6 +411,8 @@ export interface HarnessDriver {
   models(signal?: AbortSignal): Promise<HarnessModelCatalog>
   /** Driver-native permission modes, when the driver exposes a permission surface. */
   permissionModes?(): readonly HarnessPermissionMode[]
+  /** Probe local CLI/runtime installation and authentication status. */
+  diagnose?(signal?: AbortSignal): Promise<HarnessDiagnostics>
   /** Create a fresh session. */
   create(input: HarnessSessionCreate): Promise<HarnessSession>
   /** Resume a persisted session. */

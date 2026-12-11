@@ -9,6 +9,7 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import {
   HARNESS_PROTOCOL_VERSION,
   type HarnessApprovalDecision,
+  type HarnessDiagnostics,
   type HarnessDriver,
   type HarnessEvent,
   type HarnessModelCatalog,
@@ -28,6 +29,7 @@ import {
 } from '../../../session/session-format-v3-to-v4/src/index.ts'
 import { DriverAgentFactory } from '../src/driver-agent-factory.ts'
 import { driverInboxProjectionDefinition } from '../src/driver-inbox.ts'
+import { HarnessRuntimeService } from '../src/index.ts'
 import {
   buildClaudeAskUserAnswers,
   formatHarnessApprovalReason,
@@ -39,6 +41,7 @@ import { HarnessSessionStore } from '../src/store.ts'
 function makeFakeDriver(options: {
   id?: string
   displayName?: string
+  diagnose?: () => Promise<HarnessDiagnostics>
   eventsPerTurn: (input: HarnessTurnInput, session: FakeSession) => AsyncIterable<HarnessEvent>
 }): {
   driver: HarnessDriver
@@ -104,6 +107,7 @@ function makeFakeDriver(options: {
       resumed.push(input)
       return makeSession(input.state)
     },
+    ...(options.diagnose === undefined ? {} : { diagnose: options.diagnose }),
   }
 
   return { driver, created, resumed, permissionChanges, modelChanges, approvals }
@@ -290,5 +294,98 @@ describe('DriverAgentFactory and DriverAgent (independent of AgentLoop and LlmRu
       answers: [{ id: 'q_0', selected: ['TypeScript'] }],
     })
     expect(updated['answers']).toEqual({ 'Pick a language': 'TypeScript' })
+  })
+
+  it('probes all mounted drivers and DSH Standard in parallel via checkEnvironments()', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(AgentRegistry)
+    ctx.provide('typert', {
+      register: () => () => {},
+      registerMethod: () => () => {},
+      registerService: () => () => {},
+    } as never)
+
+    const readyDriver = makeFakeDriver({
+      id: 'fake-ready',
+      displayName: 'Fake Ready',
+      diagnose: async () => ({
+        status: 'ready',
+        executablePath: '/usr/local/bin/fake',
+        version: '1.2.3',
+        authenticated: true,
+        detail: 'Signed in via OAuth',
+      }),
+      eventsPerTurn: async function* () {},
+    })
+    const authDriver = makeFakeDriver({
+      id: 'fake-auth',
+      displayName: 'Fake Needs Auth',
+      diagnose: async () => ({
+        status: 'needs-auth',
+        executablePath: '/usr/local/bin/fake-auth',
+        authenticated: false,
+        detail: 'Not logged in',
+        hint: 'Run `fake-auth login`',
+      }),
+      eventsPerTurn: async function* () {},
+    })
+    const failingDriver = makeFakeDriver({
+      id: 'fake-err',
+      displayName: 'Fake Error',
+      diagnose: async () => {
+        throw new Error('probe timed out')
+      },
+      eventsPerTurn: async function* () {},
+    })
+    const fallbackDriver = makeFakeDriver({
+      id: 'fake-basic',
+      displayName: 'Fake Basic',
+      eventsPerTurn: async function* () {},
+    })
+
+    await ctx.plugin(HarnessRuntimeService, [
+      readyDriver.driver,
+      authDriver.driver,
+      failingDriver.driver,
+      fallbackDriver.driver,
+    ])
+
+    const results = await ctx.harnessRuntime.checkEnvironments()
+    expect(results).toEqual([
+      {
+        id: 'fake-ready',
+        name: 'Fake Ready',
+        status: 'ready',
+        executablePath: '/usr/local/bin/fake',
+        version: '1.2.3',
+        authenticated: true,
+        detail: 'Signed in via OAuth',
+      },
+      {
+        id: 'fake-auth',
+        name: 'Fake Needs Auth',
+        status: 'needs-auth',
+        executablePath: '/usr/local/bin/fake-auth',
+        authenticated: false,
+        detail: 'Not logged in',
+        hint: 'Run `fake-auth login`',
+      },
+      {
+        id: 'fake-err',
+        name: 'Fake Error',
+        status: 'error',
+        authenticated: false,
+        detail: 'probe timed out',
+      },
+      {
+        id: 'fake-basic',
+        name: 'Fake Basic',
+        status: 'ready',
+        authenticated: true,
+        detail: 'Driver mounted',
+      },
+    ])
   })
 })

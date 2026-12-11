@@ -36,6 +36,7 @@ import { driverInboxProjectionDefinition } from './driver-inbox.ts'
 import { HarnessSessionStore } from './store.ts'
 import type {
   HarnessDescriptor,
+  HarnessEnvironmentStatus,
   HarnessModelCatalogResult,
   HarnessSelectModelRequest,
   HarnessSelectModelResult,
@@ -162,6 +163,104 @@ export class HarnessRuntimeService extends TypertRemoteService {
       })
     }
     return Promise.resolve(list)
+  }
+
+  /**
+   * Probe local installation, CLI version, and authentication status for all
+   * registered harnesses (Claude Code, Codex, Antigravity, and DSH Standard).
+   * @returns environment readiness cards for the Settings page.
+   */
+  @Remote
+  async checkEnvironments(): Promise<readonly HarnessEnvironmentStatus[]> {
+    const probes: Promise<HarnessEnvironmentStatus>[] = []
+
+    for (const factory of this.factories.values()) {
+      const driver = factory.driver
+      probes.push((async (): Promise<HarnessEnvironmentStatus> => {
+        if (driver.diagnose === undefined) {
+          return {
+            id: driver.id,
+            name: driver.displayName,
+            status: 'ready',
+            authenticated: true,
+            detail: 'Driver mounted',
+          }
+        }
+        const ac = new AbortController()
+        const timer = setTimeout(() => { ac.abort() }, 10_000)
+        try {
+          const diag = await driver.diagnose(ac.signal)
+          return {
+            id: driver.id,
+            name: driver.displayName,
+            status: diag.status,
+            ...(diag.executablePath === undefined ? {} : { executablePath: diag.executablePath }),
+            ...(diag.version === undefined ? {} : { version: diag.version }),
+            authenticated: diag.authenticated ?? diag.status === 'ready',
+            ...(diag.detail === undefined ? {} : { detail: diag.detail }),
+            ...(diag.hint === undefined ? {} : { hint: diag.hint }),
+          }
+        } catch (error: unknown) {
+          return {
+            id: driver.id,
+            name: driver.displayName,
+            status: 'error',
+            authenticated: false,
+            detail: errorChain(error),
+          }
+        } finally {
+          clearTimeout(timer)
+        }
+      })())
+    }
+
+    if (this.ctx.agents.hasFactory(DEFAULT_AGENT_FACTORY)) {
+      probes.push((async (): Promise<HarnessEnvironmentStatus> => {
+        const llm = this.ctx.get('llm') as
+          { listProviders: () => readonly { id: string }[]; listModels: (provider: string) => Promise<readonly unknown[]> }
+          | undefined
+        if (llm === undefined) {
+          return {
+            id: STANDARD_DESCRIPTOR.id,
+            name: STANDARD_DESCRIPTOR.name,
+            status: 'needs-auth',
+            authenticated: false,
+            detail: 'No native LLM providers mounted',
+            hint: 'Configure an API key or sign in under Settings → Models / Account.',
+          }
+        }
+        const providers = llm.listProviders()
+        let modelCount = 0
+        for (const p of providers) {
+          try {
+            const list = await llm.listModels(p.id)
+            modelCount += list.length
+          } catch {
+            // Unconfigured providers reject listModels until credentials are saved; count remaining providers.
+            continue
+          }
+        }
+        if (modelCount > 0) {
+          return {
+            id: STANDARD_DESCRIPTOR.id,
+            name: STANDARD_DESCRIPTOR.name,
+            status: 'ready',
+            authenticated: true,
+            detail: `${providers.length} provider(s) · ${modelCount} model(s) configured`,
+          }
+        }
+        return {
+          id: STANDARD_DESCRIPTOR.id,
+          name: STANDARD_DESCRIPTOR.name,
+          status: 'needs-auth',
+          authenticated: false,
+          detail: 'No native DSH models configured yet',
+          hint: 'Sign in with a DeepSeek account or add an API key under Settings → Models.',
+        }
+      })())
+    }
+
+    return Promise.all(probes)
   }
 
   /**

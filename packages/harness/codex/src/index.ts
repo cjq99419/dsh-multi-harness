@@ -8,7 +8,7 @@
  * to Codex sandbox modes.
  */
 
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { existsSync, readFileSync } from 'node:fs'
@@ -18,6 +18,7 @@ import { createInterface } from 'node:readline'
 import type {
   HarnessCapabilities,
   HarnessContentBlock,
+  HarnessDiagnostics,
   HarnessDriver,
   HarnessEvent,
   HarnessModel,
@@ -434,6 +435,59 @@ export class CodexDriver implements HarnessDriver {
 
   async models(): Promise<HarnessModelCatalog> {
     return { models: buildCodexModels(), default: { model: DEFAULT_MODEL } }
+  }
+
+  async diagnose(signal?: AbortSignal): Promise<HarnessDiagnostics> {
+    const executable = this.executable ?? codexBin()
+    if (executable === undefined) {
+      return {
+        status: 'missing',
+        authenticated: false,
+        detail: 'codex CLI not found on PATH or ChatGPT.app',
+        hint: 'Install Codex CLI (`npm i -g @openai/codex`) and run `codex login`.',
+      }
+    }
+    const env = codexEnv(executable.endsWith('.js'))
+    const runProbe = (args: readonly string[]): Promise<{ ok: boolean; stdout: string; stderr: string }> =>
+      new Promise((resolve) => {
+        const { command, argv } = codexSpawn(executable, args)
+        execFile(
+          command,
+          argv,
+          { env, timeout: 6000, maxBuffer: 256 * 1024, ...(signal === undefined ? {} : { signal }) },
+          (error, stdout, stderr) => {
+            resolve({ ok: error === null, stdout: stdout.trim(), stderr: stderr.trim() })
+          },
+        )
+      })
+    const [verRes, loginRes] = await Promise.all([runProbe(['--version']), runProbe(['login', 'status'])])
+    const version = verRes.ok && verRes.stdout !== '' ? verRes.stdout.split('\n')[0]?.trim() : undefined
+    const loginText = loginRes.stdout || loginRes.stderr
+    const loggedIn = (loginRes.ok && /logged in/i.test(loginText))
+      || Boolean(env['OPENAI_API_KEY'] || env['CODEX_API_KEY'])
+    if (!loggedIn) {
+      return {
+        status: 'needs-auth',
+        executablePath: executable,
+        ...(version === undefined ? {} : { version }),
+        authenticated: false,
+        detail: loginText || 'Codex CLI installed, but not signed in',
+        hint: 'Run `codex login` in a terminal, or set OPENAI_API_KEY.',
+      }
+    }
+    const authDetail = loginRes.ok && /logged in/i.test(loginText)
+      ? loginText.split('\n')[0]?.trim()
+      : 'Authenticated via environment API key'
+    const configured = configuredCodexModel()
+    return {
+      status: 'ready',
+      executablePath: executable,
+      ...(version === undefined ? {} : { version }),
+      authenticated: true,
+      detail: configured === undefined
+        ? (authDetail ?? 'Authenticated')
+        : `${authDetail ?? 'Authenticated'} · default model: ${configured}`,
+    }
   }
 
   async create(input: HarnessSessionCreate): Promise<HarnessSession> {
