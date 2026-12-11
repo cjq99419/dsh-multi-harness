@@ -495,7 +495,8 @@ export class DriverAgent implements Agent {
       let openBlock: { type: 'text' | 'reasoning'; index: number; text: string } | undefined
       let streamedTextThisStep = false
       let streamedReasoningThisStep = false
-      const pendingToolResults: PendingToolResult[] = []
+      const pendingToolResults = new Map<ToolCallId, PendingToolResult>()
+      const seenCallIds = new Set<ToolCallId>()
       let turnEndedReason: 'completed' | 'interrupted' | 'error' | undefined
       let turnEndedError: string | undefined
 
@@ -508,33 +509,45 @@ export class DriverAgent implements Agent {
         openBlock = undefined
       }
 
-      const flushPendingToolResults = (): void => {
-        if (pendingToolResults.length === 0) return
-        const batch = pendingToolResults.splice(0, pendingToolResults.length)
-        for (const item of batch) {
+      /**
+       * Record the canonical V4 `tool/call` + `tool/result` pair for every
+       * tool-call block advertised in the just-committed `assistant/message`.
+       */
+      const recordToolLifecycles = (committedBlocks: readonly ContentBlock[]): void => {
+        for (const block of committedBlocks) {
+          if (block.type !== 'tool-call') continue
+          const callSeq = this.session.append('tool/call', {
+            turn,
+            step,
+            callId: block.id,
+            name: block.name,
+            arguments: block.arguments,
+          }).seq
+          const matched = pendingToolResults.get(block.id)
+          if (matched !== undefined) pendingToolResults.delete(block.id)
+          const resultMessage = createToolResultMessage({
+            callId: block.id,
+            content: [{ type: 'text', text: matched?.content ?? '(no tool output recorded)' }],
+            isError: matched === undefined ? true : matched.isError,
+          })
           this.session.append(
             'tool/result',
-            {
-              turn,
-              step,
-              message: createToolResultMessage({
-                callId: item.callId,
-                content: [{ type: 'text', text: item.content }],
-                isError: item.isError,
-              }),
-            },
-            { surfaceOp: 'append' },
+            { turn, step, message: resultMessage },
+            { surfaceOp: 'append', sourceEventSeqs: [callSeq] },
           )
         }
+        pendingToolResults.clear()
       }
 
       const settleCurrentStep = (finishKind: 'stop' | 'tool-calls'): void => {
         closeOpenTextBlock()
         const blocks = live.blocks()
+        let committedBlocks: readonly ContentBlock[] = []
         if (blocks.length > 0 || live.isStarted) {
           live.push({ type: 'finish', reason: { kind: finishKind } })
+          committedBlocks = blocks.length > 0 ? blocks : [{ type: 'text', text: '' }]
           const message = createAssistantMessage({
-            content: blocks.length > 0 ? blocks : [{ type: 'text', text: '' }],
+            content: committedBlocks,
             source: { provider: this.driver.id, model: modelId },
           })
           live.settle('assistant/message', () => this.session.append('assistant/message', {
@@ -545,7 +558,7 @@ export class DriverAgent implements Agent {
             stream: live.stream,
           }, { surfaceOp: 'append' }).seq)
         }
-        flushPendingToolResults()
+        recordToolLifecycles(committedBlocks)
         if (turnState.stepOpen) {
           this.session.append('step/end', { turn, step })
           turnState.stepOpen = false
@@ -553,7 +566,7 @@ export class DriverAgent implements Agent {
       }
 
       const advanceStepIfNeeded = (): void => {
-        if (pendingToolResults.length === 0) return
+        if (pendingToolResults.size === 0) return
         settleCurrentStep('tool-calls')
         step += 1
         phase.step = step
@@ -618,6 +631,8 @@ export class DriverAgent implements Agent {
             advanceStepIfNeeded()
             closeOpenTextBlock()
             const callId = brandString<ToolCallId>(event.callId)
+            if (seenCallIds.has(callId)) break
+            seenCallIds.add(callId)
             const input = normalizeToolInput(event.input)
             const serialized = JSON.stringify(input)
             const index = blockIndex++
@@ -629,8 +644,9 @@ export class DriverAgent implements Agent {
             break
           }
           case 'tool/result': {
-            pendingToolResults.push({
-              callId: brandString<ToolCallId>(event.callId),
+            const callId = brandString<ToolCallId>(event.callId)
+            pendingToolResults.set(callId, {
+              callId,
               content: event.content,
               isError: event.isError === true,
             })
@@ -687,10 +703,12 @@ export class DriverAgent implements Agent {
         }
         signal.throwIfAborted()
       } catch (error: unknown) {
+        let committedInterrupted: readonly ContentBlock[] = []
         if (live.isStarted && !live.ended) {
           closeOpenTextBlock()
           const interrupted = signal.aborted ? live.interruptedBlocks() : []
           if (interrupted.length > 0) {
+            committedInterrupted = interrupted
             live.settle('assistant/message', () => this.session.append('assistant/message', {
               turn,
               step,
@@ -710,7 +728,7 @@ export class DriverAgent implements Agent {
             }).seq)
           }
         }
-        flushPendingToolResults()
+        recordToolLifecycles(committedInterrupted)
         if (turnState.stepOpen) {
           this.session.append('step/end', { turn, step })
           turnState.stepOpen = false
@@ -727,7 +745,7 @@ export class DriverAgent implements Agent {
             stream: live.stream,
           }).seq)
         }
-        flushPendingToolResults()
+        pendingToolResults.clear()
         if (turnState.stepOpen) {
           this.session.append('step/end', { turn, step })
           turnState.stepOpen = false
@@ -738,7 +756,9 @@ export class DriverAgent implements Agent {
       if (turnEndedReason === 'interrupted') {
         closeOpenTextBlock()
         const interrupted = live.interruptedBlocks()
+        let committedInterrupted: readonly ContentBlock[] = []
         if (interrupted.length > 0) {
+          committedInterrupted = interrupted
           live.settle('assistant/message', () => this.session.append('assistant/message', {
             turn,
             step,
@@ -757,7 +777,7 @@ export class DriverAgent implements Agent {
             stream: live.stream,
           }).seq)
         }
-        flushPendingToolResults()
+        recordToolLifecycles(committedInterrupted)
         if (turnState.stepOpen) {
           this.session.append('step/end', { turn, step })
           turnState.stepOpen = false
@@ -767,13 +787,13 @@ export class DriverAgent implements Agent {
       }
 
       // Normal completion: settle final step and record remaining tool results.
-      if (!live.isStarted && pendingToolResults.length === 0) {
+      if (!live.isStarted && pendingToolResults.size === 0) {
         const fallbackBlock: TextBlock = { type: 'text', text: '' }
         live.start()
         live.push({ type: 'block-start', index: 0, blockType: 'text' })
         live.push({ type: 'block-end', index: 0, block: fallbackBlock })
       }
-      settleCurrentStep(turnState.stepHasToolCalls && pendingToolResults.length > 0 ? 'tool-calls' : 'stop')
+      settleCurrentStep(turnState.stepHasToolCalls && pendingToolResults.size > 0 ? 'tool-calls' : 'stop')
       turnEnds = { kind: 'completed' }
     } catch (error: unknown) {
       const cause = abortedCancelCause(signal)

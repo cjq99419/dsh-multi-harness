@@ -103,12 +103,14 @@ function registerUi(ctx: ClientContext): void {
 
   ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
     name: 'conversation.session.header.actions',
-    id: 'harness-badge',
+    id: 'agent-preset',
+    priority: -10,
     order: -10,
     locale: HARNESS_LOCALE_NS,
     inject: (): HarnessHeaderBadgeInjected => ({
       hooks: { harnessState: clientStore.store },
       ensureSessionHarness: async (id) => { await clientStore.ensureSessionHarness(id) },
+      loadStandardPresets,
     }),
   }, HarnessHeaderBadge))
 

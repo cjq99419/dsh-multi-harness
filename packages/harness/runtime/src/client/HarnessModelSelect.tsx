@@ -91,18 +91,37 @@ export function HarnessModelSelect({
   if (isExternal) {
     const catalog = harnessState.catalogs[harnessId]
     const models = catalog?.data?.models ?? []
+    const nameCounts = new Map<string, number>()
+    for (const m of models) {
+      nameCounts.set(m.name, (nameCounts.get(m.name) ?? 0) + 1)
+    }
+    const formatModelName = (m: (typeof models)[number]): string => (
+      (nameCounts.get(m.name) ?? 0) > 1 && m.id !== m.name ? `${m.name} (${m.id})` : m.name
+    )
     const currentModelId = sessionModelProjection?.provider === harnessId
       ? sessionModelProjection.model
       : catalog?.data?.defaultModel ?? models[0]?.id
     const currentModel = models.find(m => m.id === currentModelId)
     const triggerLabel = catalog?.status === 'loading' && currentModel === undefined
       ? t('model.loading')
-      : currentModel?.name ?? currentModelId ?? t('model.empty')
+      : currentModel !== undefined
+        ? formatModelName(currentModel)
+        : currentModelId ?? t('model.empty')
 
-    const items = models.map(m => ({
-      id: m.id,
-      label: m.name,
-    }))
+    const items = models.map((m) => {
+      const displayName = formatModelName(m)
+      return {
+        id: m.id,
+        label: m.description !== undefined && m.description.trim() !== ''
+          ? (
+            <span className={css.modelItem}>
+              <span className={css.modelItemName}>{displayName}</span>
+              <span className={css.modelItemDesc}>{m.description}</span>
+            </span>
+          )
+          : displayName,
+      }
+    })
 
     return (
       <Menu

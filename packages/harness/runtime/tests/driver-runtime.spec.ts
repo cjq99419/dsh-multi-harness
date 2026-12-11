@@ -22,6 +22,10 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionStore, type SessionId } from '@deepseek-ai/dsh-session'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { describe, expect, it } from 'vitest'
+import {
+  assertReleasedV4Header,
+  assertReleasedV4Relationships,
+} from '../../../session/session-format-v3-to-v4/src/index.ts'
 import { DriverAgentFactory } from '../src/driver-agent-factory.ts'
 import { driverInboxProjectionDefinition } from '../src/driver-inbox.ts'
 import {
@@ -210,11 +214,13 @@ describe('DriverAgentFactory and DriverAgent (independent of AgentLoop and LlmRu
     }))
     await handle.agent.whenIdle()
 
-    // Verify chronological two-step transcript: step 1 (reasoning + tool call + tool result), step 2 (final text).
+    // Verify chronological two-step transcript AND strict V4 format reload compatibility
+    // (including canonical tool/call -> tool/result lifecycle with sourceEventSeqs).
     const events = handle.agent.session.snapshotEvents()
     const types = events.map(e => e.type)
     expect(types).toContain('turn/start')
     expect(types).toContain('user/message')
+    expect(types).toContain('tool/call')
     expect(types).toContain('tool/result')
     expect(types).toContain('turn/end')
     expect(events.filter(e => e.type === 'assistant/message')).toHaveLength(2)
@@ -222,6 +228,19 @@ describe('DriverAgentFactory and DriverAgent (independent of AgentLoop and LlmRu
     expect(streamFrames).toContain('start')
     expect(streamFrames).toContain('chunk')
     expect(streamFrames).toContain('end')
+
+    // Must pass strict released V4 header & relationship validation (prevents SessionFormatError on disk reload).
+    const v4Header = {
+      delegationDepth: 0,
+      ...handle.agent.session.header,
+    }
+    expect(() => { assertReleasedV4Header(v4Header) }).not.toThrow()
+    expect(() => {
+      assertReleasedV4Relationships(
+        { header: v4Header, events, inheritedEventCount: 0 } as never,
+        new Set(types),
+      )
+    }).not.toThrow()
 
     // Native driver session id was persisted in HarnessSessionStore for cold resume.
     const stored = store.get(sessionId)
