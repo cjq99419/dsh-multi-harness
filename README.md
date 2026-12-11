@@ -8,9 +8,9 @@ Like upstream DeepSeek Harness, it is built on an **everything-is-a-plugin** arc
 
 Upstream documentation: [https://deepseek-harness.github.io/deepseek-harness/](https://deepseek-harness.github.io/deepseek-harness/)
 
-## Developer preview
+## Status and safety
 
-DSH Multi Harness is in _developer preview_ and iterating rapidly. **THERE WILL BE COMPATIBILITY-BREAKING CHANGES.**
+DSH Multi Harness is ready for daily multi-harness workflows across **Claude Code**, **Codex**, **Antigravity**, and **DSH (Standard)**, with full streaming, tool execution, permission modes, and cross-restart session persistence. Because upstream DeepSeek Harness is currently on `0.2.x` pre-stable APIs, internal plugin interfaces may still evolve as upstream advances.
 
 Review the [safety notice](SAFETY.md) before running the project.
 

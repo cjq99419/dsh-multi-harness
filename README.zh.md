@@ -8,9 +8,9 @@ DSH Multi Harness（`dsh-multi-harness`）是基于 [DeepSeek Harness](https://g
 
 上游文档：[https://deepseek-harness.github.io/deepseek-harness/](https://deepseek-harness.github.io/deepseek-harness/)
 
-## 开发者预览
+## 项目状态与安全说明
 
-DSH Multi Harness 处于 _开发者预览_ 阶段，正在快速迭代。**未来将出现破坏兼容性的变更。**
+DSH Multi Harness 已可用于日常多引擎开发工作流，完整支持 **Claude Code**、**Codex**、**Antigravity** 与 **DSH (Standard)** 的实时流式输出、工具执行、权限模式切换与跨重启会话冷恢复。由于上游 DeepSeek Harness 仍处于 `0.2.x` 预稳定版本，部分内部插件 API 可能随上游演进调整。
 
 运行本项目前，请阅读[安全说明](SAFETY.zh.md)。
 

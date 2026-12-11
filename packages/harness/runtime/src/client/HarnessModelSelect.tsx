@@ -203,7 +203,7 @@ export function HarnessModelSelect({
       onClose={() => { setOpen(false) }}
       items={standardItems.length > 0 ? standardItems : [{
         id: '__empty__',
-        label: <span className={css.menuEmpty}>{t('model.empty')}</span>,
+        label: <span className={css.menuEmpty}>{t('model.standardEmpty')}</span>,
         disabled: true,
       }]}
       selectedId={selectedKey}
