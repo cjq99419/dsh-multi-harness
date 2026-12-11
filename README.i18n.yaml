@@ -2,30 +2,54 @@
 # section, a hash of its English and Chinese blocks outside code blocks and generated regions.
 # After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write README.md
+/:
+  en: 248a46042c862b0e
+  zh: 248a46042c862b0e
 /dsh-multi-harness:
-  en: c49306f6e79560b7
-  zh: 2dccc4c206e54290
+  en: a00cd667270d6eb2
+  zh: 04aa753570d7b332
+/dsh-multi-harness/highlights:
+  en: f7eaf8d0ac259240
+  zh: d7c7ef3749a165b7
+/dsh-multi-harness/system-architecture:
+  en: 53590f597b681c18
+  zh: 696b22327dd292f1
+/dsh-multi-harness/turn-execution-and-cold-resume-sequence:
+  en: 70fd4ad65d5f95ab
+  zh: 9b7deeeeb2c04f0f
+/dsh-multi-harness/ui-slot-composition-and-live-config-loop:
+  en: 0faaac611379f5a5
+  zh: 04c58028abc91200
+/dsh-multi-harness/engine-capability-matrix:
+  en: 621264a7ee057c04
+  zh: b1683a6d7cc70bf1
+/dsh-multi-harness/multi-harness-package-map:
+  en: 8f342b9be3f458f9
+  zh: 1e062155df6c3ffb
 /dsh-multi-harness/status-and-safety:
-  en: 3e6759714e18f03b
-  zh: 937175b3256a3712
+  en: 34eacb80ed25738c
+  zh: 30638383b8a93dc5
 /dsh-multi-harness/run:
-  en: 4e0248e4c6474fc6
-  zh: 5491f0aa70750247
+  en: ab008446de1041f5
+  zh: a343c69e6f99284f
+/dsh-multi-harness/run/download-desktop-installer-recommended:
+  en: 4cae9145538caa2c
+  zh: 8576872e5b2b0798
 /dsh-multi-harness/run/run-from-source:
-  en: 7c6b1596442466e1
-  zh: d4fa10998931bea0
+  en: dc52d729bfd265b1
+  zh: c44d4d004e7ae744
 /dsh-multi-harness/upstream-community-and-support:
-  en: 8ed663403c83a9b7
-  zh: fdafc3cabf884958
+  en: bbe02ceb666c076c
+  zh: 0bb048199aeddb41
 /dsh-multi-harness/contributing:
-  en: cabc2d3e9f8898bd
-  zh: 83b6d238bae29ce3
+  en: 8ecfb561a29ab8cf
+  zh: 3d12958d11ac6336
 /dsh-multi-harness/development:
-  en: 803ca2b11b497bed
-  zh: 8b4071eb0e7783ef
+  en: 3903ce96b71ab00b
+  zh: b11a2a52b29e0b85
 /dsh-multi-harness/citation:
-  en: 6704e9e5a8d49a91
-  zh: 85c9cdd8d56f8e9d
+  en: f94ab9d2a30c4926
+  zh: 5b16121ebebb5ff9
 /dsh-multi-harness/license:
-  en: 926995344fc1c72b
-  zh: c92fab5abf85932f
+  en: d92c9d0d1f4ae5f4
+  zh: fd2748aad96d5631
