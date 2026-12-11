@@ -21,6 +21,7 @@ import type {
   HarnessContentBlock,
   HarnessDiagnostics,
   HarnessDriver,
+  HarnessDriverConfig,
   HarnessEvent,
   HarnessModel,
   HarnessModelCatalog,
@@ -81,19 +82,44 @@ const AGY_PASSTHROUGH_ENV = new Set([
   'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
 ])
 
-function findAgy(): string | undefined {
+function findAgy(configuredPath?: string): string | undefined {
+  const trimmed = configuredPath?.trim()
+  if (trimmed !== undefined && trimmed !== '') {
+    try {
+      return existsSync(trimmed) ? realpathSync.native(trimmed) : undefined
+    } catch (_unreadablePath: unknown) {
+      // Unreadable custom path is reported as missing by diagnose().
+      return undefined
+    }
+  }
   const path = process.env.PATH ?? ''
   const candidates = [...path.split(':').filter(Boolean), ...AGY_DIRS]
   for (const dir of candidates) {
     const candidate = join(dir, 'agy')
     try {
       if (existsSync(candidate)) return realpathSync.native(candidate)
-    } catch { /* unreadable path entry */ }
+    } catch (_unreadableCandidate: unknown) {
+      // Skip unreadable PATH directories while probing candidates.
+    }
   }
   return undefined
 }
 
-function agyEnv(): Record<string, string> {
+function summarizeCliError(raw: string, fallback: string): string {
+  const cleaned = raw.trim()
+  if (cleaned === '') return fallback
+  const errorMatch = /\bError:\s*([^\n]+)/u.exec(cleaned)
+  if (errorMatch?.[1] !== undefined) {
+    return errorMatch[1].replace(/\s+at\s+\S+.*$/u, '').trim().slice(0, 200)
+  }
+  const firstMeaningful = cleaned
+    .split('\n')
+    .map(line => line.trim())
+    .find(line => line !== '' && !line.startsWith('file://') && !line.startsWith('at ') && !line.startsWith('^'))
+  return (firstMeaningful ?? fallback).slice(0, 200)
+}
+
+function agyEnv(config: HarnessDriverConfig = {}): Record<string, string> {
   const env: Record<string, string> = {}
   for (const [name, value] of Object.entries(process.env)) {
     if (value === undefined || value === '') continue
@@ -106,6 +132,17 @@ function agyEnv(): Record<string, string> {
     ) {
       env[name] = value
     }
+  }
+  if (config.extraEnv !== undefined) {
+    for (const [name, value] of Object.entries(config.extraEnv)) {
+      if (name.trim() !== '' && value !== '') env[name.trim()] = value
+    }
+  }
+  if (config.apiKey !== undefined && config.apiKey.trim() !== '') {
+    env['GEMINI_API_KEY'] = config.apiKey.trim()
+  }
+  if (config.baseUrl !== undefined && config.baseUrl.trim() !== '') {
+    env['GOOGLE_GEMINI_BASE_URL'] = config.baseUrl.trim()
   }
   return env
 }
@@ -195,12 +232,20 @@ class AntigravitySession implements HarnessSession {
   private turnCounter = 0
   private titled = false
   private abort: AbortController | undefined
-  private readonly executable: string | undefined
+  private readonly resolveExecutable: () => string | undefined
+  private readonly resolveConfig: () => HarnessDriverConfig
 
-  constructor(sessionId: string, state: HarnessSessionState, executable: string | undefined, started: boolean) {
+  constructor(
+    sessionId: string,
+    state: HarnessSessionState,
+    resolveExecutable: () => string | undefined,
+    resolveConfig: () => HarnessDriverConfig,
+    started: boolean,
+  ) {
     this.sessionId = sessionId
     this.current = state
-    this.executable = executable
+    this.resolveExecutable = resolveExecutable
+    this.resolveConfig = resolveConfig
     this.started = started
   }
 
@@ -211,7 +256,7 @@ class AntigravitySession implements HarnessSession {
   send(input: HarnessTurnInput): AsyncIterable<HarnessEvent> {
     if (this.closed) throw new Error('antigravity session is closed')
     if (this.running) throw new Error('antigravity session already has a running turn')
-    if (this.executable === undefined) throw new Error('agy executable not found on PATH')
+    if (this.resolveExecutable() === undefined) throw new Error('agy executable not found on PATH')
     if (input.attachments !== undefined && input.attachments.length > 0) {
       throw new Error('antigravity driver does not accept attachments in this version')
     }
@@ -260,10 +305,13 @@ class AntigravitySession implements HarnessSession {
   }
 
   private async *turn(turnId: HarnessTurnId, prompt: string, abort: AbortController): AsyncIterable<HarnessEvent> {
-    const executable = this.executable
+    const executable = this.resolveExecutable()
     if (executable === undefined) throw new Error('agy executable not found on PATH')
+    const config = this.resolveConfig()
     const conversationId = this.current.driverSessionId
-    const model = this.current.model?.model
+    const configuredDefault = config.defaultModel?.trim() || undefined
+    const rawModel = this.current.model?.model
+    const model = rawModel === undefined || rawModel === '' || rawModel === DEFAULT_MODEL ? configuredDefault : rawModel
     const permission = this.current.permissionMode ?? 'accept-edits'
     const args: string[] = [
       '--output-format', 'stream-json',
@@ -274,7 +322,7 @@ class AntigravitySession implements HarnessSession {
     ]
     const child = spawn(executable, args, {
       cwd: this.current.cwd,
-      env: agyEnv(),
+      env: agyEnv(config),
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     let stderr = ''
@@ -427,12 +475,26 @@ export class AntigravityDriver implements HarnessDriver {
   readonly displayName = 'Antigravity'
   readonly description = 'Antigravity CLI (agy)'
   readonly capabilities = CAPABILITIES
-  private readonly executable: string | undefined
+  private readonly initialExecutable: string | undefined
+  private config: HarnessDriverConfig = {}
   private modelCache: { readonly at: number; readonly models: readonly HarnessModel[] } | undefined
   private modelInflight: Promise<readonly HarnessModel[]> | undefined
 
   constructor(options: { readonly executable?: string } = {}) {
-    this.executable = options.executable ?? findAgy()
+    this.initialExecutable = options.executable
+  }
+
+  configure(config: HarnessDriverConfig): void {
+    this.config = { ...config }
+    this.modelCache = undefined
+  }
+
+  private currentExecutable(): string | undefined {
+    const configured = this.config.executablePath?.trim()
+    if (configured !== undefined && configured !== '') {
+      return findAgy(configured)
+    }
+    return this.initialExecutable ?? findAgy()
   }
 
   permissionModes(): readonly HarnessPermissionMode[] {
@@ -451,7 +513,13 @@ export class AntigravityDriver implements HarnessDriver {
       permissionMode: input.permissionMode ?? 'accept-edits',
       ...(input.metadata === undefined ? {} : { metadata: input.metadata }),
     }
-    return new AntigravitySession(`antigravity-${randomUUID()}`, state, this.executable, false)
+    return new AntigravitySession(
+      `antigravity-${randomUUID()}`,
+      state,
+      () => this.currentExecutable(),
+      () => this.config,
+      false,
+    )
   }
 
   async resume(input: HarnessSessionResume): Promise<HarnessSession> {
@@ -463,22 +531,34 @@ export class AntigravityDriver implements HarnessDriver {
     return new AntigravitySession(
       `antigravity-${input.state.driverSessionId ?? randomUUID()}`,
       state,
-      this.executable,
+      () => this.currentExecutable(),
+      () => this.config,
       input.state.driverSessionId !== undefined,
     )
   }
 
   async diagnose(signal?: AbortSignal): Promise<HarnessDiagnostics> {
-    const executable = this.executable ?? findAgy()
+    const configuredPath = this.config.executablePath?.trim()
+    if (configuredPath !== undefined && configuredPath !== '' && !existsSync(configuredPath)) {
+      return {
+        status: 'missing',
+        executablePath: configuredPath,
+        authenticated: false,
+        detail: `Custom CLI path not found: ${configuredPath}`,
+        hint: 'Verify the CLI path below, or clear it to auto-detect Antigravity.',
+      }
+    }
+    const executable = this.currentExecutable()
     if (executable === undefined) {
       return {
         status: 'missing',
         authenticated: false,
         detail: 'agy CLI not found on PATH or ~/.local/bin/agy',
-        hint: 'Install Antigravity CLI (`agy`) and sign in before using this harness.',
+        hint: 'Install Antigravity CLI (`agy`) or specify its executable path below.',
+        commandHint: 'agy',
       }
     }
-    const env = agyEnv()
+    const env = agyEnv(this.config)
     const runProbe = (args: readonly string[], timeout: number): Promise<{ ok: boolean; stdout: string; stderr: string }> =>
       new Promise((resolve) => {
         execFile(
@@ -490,11 +570,20 @@ export class AntigravityDriver implements HarnessDriver {
           },
         )
       })
-    const [verRes, modelsRes] = await Promise.all([
-      runProbe(['--version'], 6000),
-      runProbe(['models'], MODEL_LIST_TIMEOUT_MS),
-    ])
-    const version = verRes.ok && verRes.stdout !== '' ? verRes.stdout.split('\n')[0]?.trim() : undefined
+    const verRes = await runProbe(['--version'], 6000)
+    if (!verRes.ok) {
+      const raw = verRes.stderr || verRes.stdout
+      return {
+        status: 'error',
+        executablePath: executable,
+        authenticated: false,
+        detail: summarizeCliError(raw, 'Antigravity CLI failed to start'),
+        hint: 'Verify the `agy` installation or configure a working executable path below.',
+        ...(raw === '' ? {} : { rawError: raw }),
+      }
+    }
+    const version = verRes.stdout !== '' ? verRes.stdout.split('\n')[0]?.trim() : undefined
+    const modelsRes = await runProbe(['models'], MODEL_LIST_TIMEOUT_MS)
     if (!modelsRes.ok) {
       const errText = modelsRes.stderr || modelsRes.stdout || 'Failed to query Antigravity models'
       const needsAuth = /auth|login|sign in|credential|unauthenticated|token/i.test(errText)
@@ -503,8 +592,10 @@ export class AntigravityDriver implements HarnessDriver {
         executablePath: executable,
         ...(version === undefined ? {} : { version }),
         authenticated: false,
-        detail: errText.split('\n')[0]?.trim() ?? 'Antigravity CLI check failed',
-        hint: 'Run `agy` in a terminal to sign in and verify `agy models` works.',
+        detail: summarizeCliError(errText, 'Antigravity CLI check failed'),
+        hint: 'Run `agy` in a terminal to sign in and verify `agy models` succeeds.',
+        commandHint: 'agy',
+        ...(errText.includes('\n') ? { rawError: errText } : {}),
       }
     }
     const parsed = parseAgyModelsOutput(modelsRes.stdout)
@@ -532,13 +623,13 @@ export class AntigravityDriver implements HarnessDriver {
   }
 
   private async fetchModels(): Promise<readonly HarnessModel[]> {
-    const executable = this.executable
+    const executable = this.currentExecutable()
     if (executable === undefined) return [DEFAULT_MODEL_ENTRY]
     return await new Promise<readonly HarnessModel[]>((resolve) => {
       execFile(
         executable,
         ['models'],
-        { env: agyEnv(), timeout: MODEL_LIST_TIMEOUT_MS, maxBuffer: 1024 * 1024 },
+        { env: agyEnv(this.config), timeout: MODEL_LIST_TIMEOUT_MS, maxBuffer: 1024 * 1024 },
         (error, stdout) => {
           if (error !== null) {
             resolve([DEFAULT_MODEL_ENTRY])

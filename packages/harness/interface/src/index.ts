@@ -385,6 +385,20 @@ export interface HarnessSession {
   close(): Promise<void>
 }
 
+/** User-supplied runtime overrides applied to an external harness driver. */
+export interface HarnessDriverConfig {
+  /** Custom CLI executable path overriding PATH / auto-discovery. */
+  readonly executablePath?: string
+  /** Optional API key injected into the driver's native environment variable. */
+  readonly apiKey?: string
+  /** Optional custom API base URL injected into the driver's native environment variable. */
+  readonly baseUrl?: string
+  /** Optional default model id override. */
+  readonly defaultModel?: string
+  /** Additional user-configured environment variables passed to the driver subprocess. */
+  readonly extraEnv?: Readonly<Record<string, string>>
+}
+
 /** Health and local environment status reported by a driver. */
 export interface HarnessDiagnostics {
   /** Overall readiness of this harness on the current host. */
@@ -395,10 +409,14 @@ export interface HarnessDiagnostics {
   readonly version?: string
   /** Whether local authentication or API credentials were detected. */
   readonly authenticated?: boolean
-  /** Short summary of the detected auth/environment state. */
+  /** Short, single-line summary of the detected auth/environment state (never raw stack traces). */
   readonly detail?: string
-  /** Actionable setup or sign-in hint when status is not `'ready'`. */
+  /** Actionable setup or sign-in guidance when status is not `'ready'`. */
   readonly hint?: string
+  /** Optional single terminal command the user can copy to install or sign in. */
+  readonly commandHint?: string
+  /** Optional raw technical stderr/exception output shown only on explicit expansion. */
+  readonly rawError?: string
 }
 
 /** A harness implementation: the only surface the host needs. */
@@ -407,6 +425,8 @@ export interface HarnessDriver {
   readonly displayName: string
   readonly description?: string
   readonly capabilities: HarnessCapabilities
+  /** Apply user-configured runtime overrides (executable path, API key, base URL, env) live. */
+  configure?(config: HarnessDriverConfig): void
   /** Driver-owned model catalog. */
   models(signal?: AbortSignal): Promise<HarnessModelCatalog>
   /** Driver-native permission modes, when the driver exposes a permission surface. */

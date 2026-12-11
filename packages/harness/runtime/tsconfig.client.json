@@ -27,6 +27,7 @@
     { "path": "../../client/ui-renderer" },
     { "path": "../../client/ui-session" },
     { "path": "../../client/ui-settings/tsconfig.client.json" },
+    { "path": "../../client/ui-sidebar" },
     { "path": "../../client/ui-slots" },
     { "path": "../../client/ui-workspace/tsconfig.client.json" },
     { "path": "../../core/agent" },

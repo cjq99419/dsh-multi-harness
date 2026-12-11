@@ -27,6 +27,7 @@ import type {
   HarnessContentBlock,
   HarnessDiagnostics,
   HarnessDriver,
+  HarnessDriverConfig,
   HarnessEvent,
   HarnessModel,
   HarnessModelCatalog,
@@ -69,16 +70,41 @@ const CAPABILITIES: HarnessCapabilities = {
   subagents: false,
 }
 
-function findClaude(): string | undefined {
+function findClaude(configuredPath?: string): string | undefined {
+  const trimmed = configuredPath?.trim()
+  if (trimmed !== undefined && trimmed !== '') {
+    try {
+      return existsSync(trimmed) ? realpathSync.native(trimmed) : undefined
+    } catch (_unreadablePath: unknown) {
+      // Unreadable custom path is reported as missing by diagnose().
+      return undefined
+    }
+  }
   const path = process.env.PATH ?? ''
   const candidates = [...path.split(':').filter(Boolean), ...CLAUDE_DIRS]
   for (const dir of candidates) {
     const candidate = join(dir, 'claude')
     try {
       if (existsSync(candidate)) return realpathSync.native(candidate)
-    } catch { /* unreadable entry */ }
+    } catch (_unreadableCandidate: unknown) {
+      // Skip unreadable PATH directories while probing candidates.
+    }
   }
   return undefined
+}
+
+function summarizeCliError(raw: string, fallback: string): string {
+  const cleaned = raw.trim()
+  if (cleaned === '') return fallback
+  const errorMatch = /\bError:\s*([^\n]+)/u.exec(cleaned)
+  if (errorMatch?.[1] !== undefined) {
+    return errorMatch[1].replace(/\s+at\s+\S+.*$/u, '').trim().slice(0, 200)
+  }
+  const firstMeaningful = cleaned
+    .split('\n')
+    .map(line => line.trim())
+    .find(line => line !== '' && !line.startsWith('file://') && !line.startsWith('at ') && !line.startsWith('^'))
+  return (firstMeaningful ?? fallback).slice(0, 200)
 }
 
 const CLAUDE_PASSTHROUGH_ENV = new Set([
@@ -89,13 +115,24 @@ const CLAUDE_PASSTHROUGH_ENV = new Set([
   'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
 ])
 
-function claudeEnv(): Record<string, string> {
+function claudeEnv(config: HarnessDriverConfig = {}): Record<string, string> {
   const env: Record<string, string> = {}
   for (const [name, value] of Object.entries(process.env)) {
     if (value === undefined || value === '') continue
     if (CLAUDE_PASSTHROUGH_ENV.has(name) || name.startsWith('ANTHROPIC_') || name.startsWith('CLAUDE_CODE_')) {
       env[name] = value
     }
+  }
+  if (config.extraEnv !== undefined) {
+    for (const [name, value] of Object.entries(config.extraEnv)) {
+      if (name.trim() !== '' && value !== '') env[name.trim()] = value
+    }
+  }
+  if (config.apiKey !== undefined && config.apiKey.trim() !== '') {
+    env['ANTHROPIC_API_KEY'] = config.apiKey.trim()
+  }
+  if (config.baseUrl !== undefined && config.baseUrl.trim() !== '') {
+    env['ANTHROPIC_BASE_URL'] = config.baseUrl.trim()
   }
   return env
 }
@@ -222,17 +259,20 @@ class ClaudeCodeSession implements HarnessSession {
   private abort: AbortController | undefined
   private queue: EventQueue<HarnessEvent> | undefined
   private readonly pending = new Map<string, PendingApproval>()
-  private readonly executable: string | undefined
+  private readonly resolveExecutable: () => string | undefined
+  private readonly resolveConfig: () => HarnessDriverConfig
 
   constructor(
     sessionId: string,
     state: HarnessSessionState,
-    executable: string | undefined,
+    resolveExecutable: () => string | undefined,
+    resolveConfig: () => HarnessDriverConfig,
     started: boolean,
   ) {
     this.sessionId = sessionId
     this.current = state
-    this.executable = executable
+    this.resolveExecutable = resolveExecutable
+    this.resolveConfig = resolveConfig
     this.started = started
   }
 
@@ -243,7 +283,7 @@ class ClaudeCodeSession implements HarnessSession {
   send(input: HarnessTurnInput): AsyncIterable<HarnessEvent> {
     if (this.closed) throw new Error('claude-code session is closed')
     if (this.running) throw new Error('claude-code session already has a running turn')
-    if (this.executable === undefined) throw new Error('claude executable not found on PATH')
+    if (this.resolveExecutable() === undefined) throw new Error('claude executable not found on PATH')
     if (input.attachments !== undefined && input.attachments.length > 0) {
       throw new Error('claude-code driver does not accept attachments in this version')
     }
@@ -376,7 +416,9 @@ class ClaudeCodeSession implements HarnessSession {
       return { behavior: 'allow', updatedInput }
     }
 
-    const selectedModel = modelOption(this.current.model)
+    const config = this.resolveConfig()
+    const executable = this.resolveExecutable()
+    const selectedModel = modelOption(this.current.model) ?? (config.defaultModel?.trim() || undefined)
     const active = query({
       prompt,
       options: {
@@ -386,8 +428,8 @@ class ClaudeCodeSession implements HarnessSession {
         ...(permissionMode === 'bypassPermissions' ? { allowDangerouslySkipPermissions: true } : {}),
         includePartialMessages: true,
         persistSession: true,
-        ...(this.executable === undefined ? {} : { pathToClaudeCodeExecutable: this.executable }),
-        env: claudeEnv(),
+        ...(executable === undefined ? {} : { pathToClaudeCodeExecutable: executable }),
+        env: claudeEnv(config),
         abortController: abort,
         canUseTool,
         ...(useResume ? { resume: sessionId } : { sessionId }),
@@ -509,12 +551,26 @@ export class ClaudeCodeDriver implements HarnessDriver {
   readonly displayName = 'Claude Code'
   readonly description = 'Claude Code via the Claude Agent SDK'
   readonly capabilities = CAPABILITIES
-  private readonly executable: string | undefined
+  private readonly initialExecutable: string | undefined
+  private config: HarnessDriverConfig = {}
   private modelCache: { readonly at: number; readonly models: readonly ModelInfo[] } | undefined
   private modelInflight: Promise<readonly ModelInfo[]> | undefined
 
   constructor(options: { readonly executable?: string } = {}) {
-    this.executable = options.executable ?? findClaude()
+    this.initialExecutable = options.executable
+  }
+
+  configure(config: HarnessDriverConfig): void {
+    this.config = { ...config }
+    this.modelCache = undefined
+  }
+
+  private currentExecutable(): string | undefined {
+    const configured = this.config.executablePath?.trim()
+    if (configured !== undefined && configured !== '') {
+      return findClaude(configured)
+    }
+    return this.initialExecutable ?? findClaude()
   }
 
   permissionModes(): readonly HarnessPermissionMode[] {
@@ -551,7 +607,13 @@ export class ClaudeCodeDriver implements HarnessDriver {
       permissionMode: input.permissionMode ?? 'default',
       ...(input.metadata === undefined ? {} : { metadata: input.metadata }),
     }
-    return new ClaudeCodeSession(sessionId, state, this.executable, false)
+    return new ClaudeCodeSession(
+      sessionId,
+      state,
+      () => this.currentExecutable(),
+      () => this.config,
+      false,
+    )
   }
 
   async resume(input: HarnessSessionResume): Promise<HarnessSession> {
@@ -562,20 +624,37 @@ export class ClaudeCodeDriver implements HarnessDriver {
       ...(input.model === undefined ? {} : { model: input.model }),
       ...(input.permissionMode === undefined ? {} : { permissionMode: input.permissionMode }),
     }
-    return new ClaudeCodeSession(sessionId, state, this.executable, true)
+    return new ClaudeCodeSession(
+      sessionId,
+      state,
+      () => this.currentExecutable(),
+      () => this.config,
+      true,
+    )
   }
 
   async diagnose(signal?: AbortSignal): Promise<HarnessDiagnostics> {
-    const executable = this.executable ?? findClaude()
+    const configuredPath = this.config.executablePath?.trim()
+    if (configuredPath !== undefined && configuredPath !== '' && !existsSync(configuredPath)) {
+      return {
+        status: 'missing',
+        executablePath: configuredPath,
+        authenticated: false,
+        detail: `Custom CLI path not found: ${configuredPath}`,
+        hint: 'Verify the CLI path below, or clear it to auto-detect Claude Code.',
+      }
+    }
+    const executable = this.currentExecutable()
     if (executable === undefined) {
       return {
         status: 'missing',
         authenticated: false,
-        detail: 'claude CLI not found on PATH or ~/.local/bin/claude',
-        hint: 'Install Claude Code CLI and run `claude` to sign in.',
+        detail: 'Claude CLI not found on PATH or ~/.local/bin/claude',
+        hint: 'Install Claude Code CLI or specify an existing claude executable path below.',
+        commandHint: 'npm install -g @anthropic-ai/claude-code',
       }
     }
-    const env = claudeEnv()
+    const env = claudeEnv(this.config)
     const runProbe = (args: readonly string[]): Promise<{ ok: boolean; stdout: string; stderr: string }> =>
       new Promise((resolve) => {
         execFile(
@@ -587,8 +666,20 @@ export class ClaudeCodeDriver implements HarnessDriver {
           },
         )
       })
-    const [verRes, authRes] = await Promise.all([runProbe(['--version']), runProbe(['auth', 'status'])])
-    const version = verRes.ok && verRes.stdout !== '' ? verRes.stdout.split('\n')[0]?.trim() : undefined
+    const verRes = await runProbe(['--version'])
+    if (!verRes.ok) {
+      const raw = verRes.stderr || verRes.stdout
+      return {
+        status: 'error',
+        executablePath: executable,
+        authenticated: false,
+        detail: summarizeCliError(raw, 'Claude Code CLI failed to start'),
+        hint: 'Verify the Claude Code installation or configure a working executable path below.',
+        ...(raw === '' ? {} : { rawError: raw }),
+      }
+    }
+    const version = verRes.stdout !== '' ? verRes.stdout.split('\n')[0]?.trim() : undefined
+    const authRes = await runProbe(['auth', 'status'])
     let loggedIn = false
     let detail: string | undefined
     if (authRes.stdout !== '') {
@@ -609,7 +700,7 @@ export class ClaudeCodeDriver implements HarnessDriver {
     }
     if (!loggedIn && (env['ANTHROPIC_API_KEY'] || env['ANTHROPIC_AUTH_TOKEN'])) {
       loggedIn = true
-      detail = 'Authenticated via environment API key'
+      detail = 'Authenticated via API key'
     }
     if (!loggedIn) {
       return {
@@ -617,8 +708,9 @@ export class ClaudeCodeDriver implements HarnessDriver {
         executablePath: executable,
         ...(version === undefined ? {} : { version }),
         authenticated: false,
-        detail: 'Claude Code CLI installed, but not signed in',
-        hint: 'Run `claude` in a terminal to complete sign-in, or configure ANTHROPIC_API_KEY.',
+        detail: 'Claude Code CLI is installed, but not signed in',
+        hint: 'Enter an Anthropic API key below, or run `claude` in a terminal to sign in.',
+        commandHint: 'claude',
       }
     }
     return {
@@ -644,7 +736,8 @@ export class ClaudeCodeDriver implements HarnessDriver {
   }
 
   private async fetchModels(): Promise<readonly ModelInfo[]> {
-    if (this.executable === undefined) return FALLBACK_MODELS
+    const executable = this.currentExecutable()
+    if (executable === undefined) return FALLBACK_MODELS
     async function* idle(): AsyncGenerator<SDKUserMessage> {
       await new Promise<never>(() => {})
     }
@@ -655,8 +748,8 @@ export class ClaudeCodeDriver implements HarnessDriver {
       options: {
         cwd: homedir(),
         permissionMode: 'default',
-        ...(this.executable === undefined ? {} : { pathToClaudeCodeExecutable: this.executable }),
-        env: claudeEnv(),
+        pathToClaudeCodeExecutable: executable,
+        env: claudeEnv(this.config),
         abortController: abort,
       },
     })

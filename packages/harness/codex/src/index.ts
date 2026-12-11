@@ -20,6 +20,7 @@ import type {
   HarnessContentBlock,
   HarnessDiagnostics,
   HarnessDriver,
+  HarnessDriverConfig,
   HarnessEvent,
   HarnessModel,
   HarnessModelCatalog,
@@ -89,11 +90,39 @@ const PERMISSIONS: readonly HarnessPermissionMode[] = [
 ]
 
 const CHATGPT_CODEX = '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex'
+const CODEX_DIRS = [join(homedir(), '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin']
 
-function codexBin(): string | undefined {
+function bundledNativeCodex(resources: string): string | undefined {
+  const platformPkg: readonly [string, string, string] | undefined = process.platform === 'darwin'
+    ? (process.arch === 'arm64' ? ['@openai/codex-darwin-arm64', 'aarch64-apple-darwin', 'codex'] : ['@openai/codex-darwin-x64', 'x86_64-apple-darwin', 'codex'])
+    : process.platform === 'win32'
+      ? (process.arch === 'arm64' ? ['@openai/codex-win32-arm64', 'aarch64-pc-windows-msvc', 'codex.exe'] : ['@openai/codex-win32-x64', 'x86_64-pc-windows-msvc', 'codex.exe'])
+      : process.platform === 'linux'
+        ? (process.arch === 'arm64' ? ['@openai/codex-linux-arm64', 'aarch64-unknown-linux-musl', 'codex'] : ['@openai/codex-linux-x64', 'x86_64-unknown-linux-musl', 'codex'])
+        : undefined
+  if (platformPkg === undefined) return undefined
+  const [pkg, triple, binary] = platformPkg
+  const [scope, name] = pkg.split('/')
+  if (scope === undefined || name === undefined) return undefined
+  const candidate = join(resources, 'app.asar.unpacked', 'dsh', 'node_modules', scope, name, 'vendor', triple, 'bin', binary)
+  return existsSync(candidate) ? candidate : undefined
+}
+
+function codexBin(configuredPath?: string): string | undefined {
+  const trimmed = configuredPath?.trim()
+  if (trimmed !== undefined && trimmed !== '') {
+    return existsSync(trimmed) ? trimmed : undefined
+  }
+  const pathDirs = [...(process.env.PATH ?? '').split(':').filter(Boolean), ...CODEX_DIRS]
+  for (const dir of pathDirs) {
+    const candidate = join(dir, 'codex')
+    if (existsSync(candidate)) return candidate
+  }
   if (existsSync(CHATGPT_CODEX)) return CHATGPT_CODEX
   const resources = (process as NodeJS.Process & { readonly resourcesPath?: string }).resourcesPath
   if (resources !== undefined) {
+    const nativeBin = bundledNativeCodex(resources)
+    if (nativeBin !== undefined) return nativeBin
     const unpacked = join(resources, 'app.asar.unpacked', 'dsh', 'node_modules', '@openai', 'codex', 'bin', 'codex.js')
     if (existsSync(unpacked)) return unpacked
   }
@@ -103,11 +132,21 @@ function codexBin(): string | undefined {
     const bin = join(dirname(pkg), 'bin', 'codex.js')
     if (existsSync(bin)) return bin
   } catch { /* not installed */ }
-  for (const dir of (process.env.PATH ?? '').split(':').filter(Boolean)) {
-    const candidate = join(dir, 'codex')
-    if (existsSync(candidate)) return candidate
-  }
   return undefined
+}
+
+function summarizeCliError(raw: string, fallback: string): string {
+  const cleaned = raw.trim()
+  if (cleaned === '') return fallback
+  const errorMatch = /\bError:\s*([^\n]+)/u.exec(cleaned)
+  if (errorMatch?.[1] !== undefined) {
+    return errorMatch[1].replace(/\s+at\s+\S+.*$/u, '').trim().slice(0, 200)
+  }
+  const firstMeaningful = cleaned
+    .split('\n')
+    .map(line => line.trim())
+    .find(line => line !== '' && !line.startsWith('file://') && !line.startsWith('at ') && !line.startsWith('^') && !line.startsWith('throw '))
+  return (firstMeaningful ?? fallback).slice(0, 200)
 }
 
 function nodeBinary(): string {
@@ -134,13 +173,24 @@ const CODEX_PASSTHROUGH_ENV = new Set([
   'DSH_DESKTOP_NODE_EXECUTABLE', 'DSH_NODE_EXECUTABLE',
 ])
 
-function codexEnv(isJsWrapper: boolean): Record<string, string> {
+function codexEnv(isJsWrapper: boolean, config: HarnessDriverConfig = {}): Record<string, string> {
   const env: Record<string, string> = {}
   for (const [name, value] of Object.entries(process.env)) {
     if (value === undefined || value === '') continue
     if (CODEX_PASSTHROUGH_ENV.has(name) || name.startsWith('OPENAI_') || name.startsWith('CODEX_')) {
       env[name] = value
     }
+  }
+  if (config.extraEnv !== undefined) {
+    for (const [name, value] of Object.entries(config.extraEnv)) {
+      if (name.trim() !== '' && value !== '') env[name.trim()] = value
+    }
+  }
+  if (config.apiKey !== undefined && config.apiKey.trim() !== '') {
+    env['OPENAI_API_KEY'] = config.apiKey.trim()
+  }
+  if (config.baseUrl !== undefined && config.baseUrl.trim() !== '') {
+    env['OPENAI_BASE_URL'] = config.baseUrl.trim()
   }
   return isJsWrapper ? { ...env, ELECTRON_RUN_AS_NODE: '1' } : env
 }
@@ -191,12 +241,20 @@ class CodexSession implements HarnessSession {
   private turnCounter = 0
   private titled = false
   private abort: AbortController | undefined
-  private readonly executable: string | undefined
+  private readonly resolveExecutable: () => string | undefined
+  private readonly resolveConfig: () => HarnessDriverConfig
 
-  constructor(sessionId: string, state: HarnessSessionState, executable: string | undefined, started: boolean) {
+  constructor(
+    sessionId: string,
+    state: HarnessSessionState,
+    resolveExecutable: () => string | undefined,
+    resolveConfig: () => HarnessDriverConfig,
+    started: boolean,
+  ) {
     this.sessionId = sessionId
     this.current = state
-    this.executable = executable
+    this.resolveExecutable = resolveExecutable
+    this.resolveConfig = resolveConfig
     this.started = started
   }
 
@@ -205,7 +263,7 @@ class CodexSession implements HarnessSession {
   send(input: HarnessTurnInput): AsyncIterable<HarnessEvent> {
     if (this.closed) throw new Error('codex session is closed')
     if (this.running) throw new Error('codex session already has a running turn')
-    if (this.executable === undefined) throw new Error('codex executable not found')
+    if (this.resolveExecutable() === undefined) throw new Error('codex executable not found')
     this.running = true
     const turnId = `turn-${++this.turnCounter}` as HarnessTurnId
     const abort = new AbortController()
@@ -245,10 +303,13 @@ class CodexSession implements HarnessSession {
   async close(): Promise<void> { this.closed = true; await this.interrupt() }
 
   private async *turn(turnId: HarnessTurnId, prompt: string, abort: AbortController): AsyncIterable<HarnessEvent> {
-    const executable = this.executable
+    const executable = this.resolveExecutable()
     if (executable === undefined) throw new Error('codex executable not found')
+    const config = this.resolveConfig()
     const thread = this.current.driverSessionId
-    const model = this.current.model?.model
+    const configuredDefault = config.defaultModel?.trim() || undefined
+    const rawModel = this.current.model?.model
+    const model = rawModel === undefined || rawModel === 'default' ? configuredDefault : rawModel
     const permission = this.current.permissionMode ?? 'workspace-write'
     const base = ['exec']
     const permissionArgs = permission === 'danger-full-access'
@@ -266,7 +327,7 @@ class CodexSession implements HarnessSession {
         thread, prompt]
     const invocation = codexSpawn(executable, args)
     const child = spawn(invocation.command, invocation.argv, {
-      cwd: this.current.cwd, env: codexEnv(executable.endsWith('.js')), stdio: ['ignore', 'pipe', 'pipe'],
+      cwd: this.current.cwd, env: codexEnv(executable.endsWith('.js'), config), stdio: ['ignore', 'pipe', 'pipe'],
     })
     let stderr = ''
     child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString('utf8'); if (stderr.length > 16_000) stderr = stderr.slice(-16_000) })
@@ -425,29 +486,58 @@ export class CodexDriver implements HarnessDriver {
   readonly displayName = 'Codex'
   readonly description = 'Codex CLI'
   readonly capabilities = CAPABILITIES
-  private readonly executable: string | undefined
+  private readonly initialExecutable: string | undefined
+  private config: HarnessDriverConfig = {}
 
   constructor(options: { readonly executable?: string } = {}) {
-    this.executable = options.executable ?? codexBin()
+    this.initialExecutable = options.executable
+  }
+
+  configure(config: HarnessDriverConfig): void {
+    this.config = { ...config }
+  }
+
+  private currentExecutable(): string | undefined {
+    const configured = this.config.executablePath?.trim()
+    if (configured !== undefined && configured !== '') {
+      return existsSync(configured) ? configured : undefined
+    }
+    return this.initialExecutable ?? codexBin()
   }
 
   permissionModes(): readonly HarnessPermissionMode[] { return PERMISSIONS }
 
   async models(): Promise<HarnessModelCatalog> {
-    return { models: buildCodexModels(), default: { model: DEFAULT_MODEL } }
+    const models = [...buildCodexModels()]
+    const override = this.config.defaultModel?.trim()
+    if (override !== undefined && override !== '' && !models.some(m => m.id === override)) {
+      models.push({ id: override, name: override, description: 'Configured in DSH Multi Harness settings' })
+    }
+    return { models, default: { model: DEFAULT_MODEL } }
   }
 
   async diagnose(signal?: AbortSignal): Promise<HarnessDiagnostics> {
-    const executable = this.executable ?? codexBin()
+    const configuredPath = this.config.executablePath?.trim()
+    if (configuredPath !== undefined && configuredPath !== '' && !existsSync(configuredPath)) {
+      return {
+        status: 'missing',
+        executablePath: configuredPath,
+        authenticated: false,
+        detail: `Custom CLI path not found: ${configuredPath}`,
+        hint: 'Verify the CLI path below, or clear it to auto-detect Codex.',
+      }
+    }
+    const executable = this.currentExecutable()
     if (executable === undefined) {
       return {
         status: 'missing',
         authenticated: false,
-        detail: 'codex CLI not found on PATH or ChatGPT.app',
-        hint: 'Install Codex CLI (`npm i -g @openai/codex`) and run `codex login`.',
+        detail: 'Codex CLI not found on PATH or ChatGPT.app',
+        hint: 'Install Codex CLI globally or specify an existing codex binary path below.',
+        commandHint: 'npm install -g @openai/codex',
       }
     }
-    const env = codexEnv(executable.endsWith('.js'))
+    const env = codexEnv(executable.endsWith('.js'), this.config)
     const runProbe = (args: readonly string[]): Promise<{ ok: boolean; stdout: string; stderr: string }> =>
       new Promise((resolve) => {
         const { command, argv } = codexSpawn(executable, args)
@@ -460,33 +550,48 @@ export class CodexDriver implements HarnessDriver {
           },
         )
       })
-    const [verRes, loginRes] = await Promise.all([runProbe(['--version']), runProbe(['login', 'status'])])
-    const version = verRes.ok && verRes.stdout !== '' ? verRes.stdout.split('\n')[0]?.trim() : undefined
+    const verRes = await runProbe(['--version'])
+    if (!verRes.ok) {
+      const raw = verRes.stderr || verRes.stdout
+      return {
+        status: 'error',
+        executablePath: executable,
+        authenticated: false,
+        detail: summarizeCliError(raw, 'Codex CLI failed to start'),
+        hint: 'Install Codex CLI globally or set a working codex executable path below.',
+        commandHint: 'npm install -g @openai/codex',
+        ...(raw === '' ? {} : { rawError: raw }),
+      }
+    }
+    const version = verRes.stdout !== '' ? verRes.stdout.split('\n')[0]?.trim() : undefined
+    const loginRes = await runProbe(['login', 'status'])
     const loginText = loginRes.stdout || loginRes.stderr
-    const loggedIn = (loginRes.ok && /logged in/i.test(loginText))
-      || Boolean(env['OPENAI_API_KEY'] || env['CODEX_API_KEY'])
+    const hasApiKey = Boolean(env['OPENAI_API_KEY'] || env['CODEX_API_KEY'])
+    const loggedIn = (loginRes.ok && /logged in/i.test(loginText)) || hasApiKey
     if (!loggedIn) {
       return {
         status: 'needs-auth',
         executablePath: executable,
         ...(version === undefined ? {} : { version }),
         authenticated: false,
-        detail: loginText || 'Codex CLI installed, but not signed in',
-        hint: 'Run `codex login` in a terminal, or set OPENAI_API_KEY.',
+        detail: summarizeCliError(loginText, 'Codex CLI is installed, but not signed in'),
+        hint: 'Enter an OpenAI API key below, or run `codex login` in a terminal.',
+        commandHint: 'codex login',
+        ...(loginText !== '' && loginText.includes('\n') ? { rawError: loginText } : {}),
       }
     }
-    const authDetail = loginRes.ok && /logged in/i.test(loginText)
-      ? loginText.split('\n')[0]?.trim()
-      : 'Authenticated via environment API key'
-    const configured = configuredCodexModel()
+    const authDetail = hasApiKey && !(loginRes.ok && /logged in/i.test(loginText))
+      ? 'Authenticated via API key'
+      : (loginText.split('\n')[0]?.trim() || 'Authenticated')
+    const configured = this.config.defaultModel?.trim() || configuredCodexModel()
     return {
       status: 'ready',
       executablePath: executable,
       ...(version === undefined ? {} : { version }),
       authenticated: true,
       detail: configured === undefined
-        ? (authDetail ?? 'Authenticated')
-        : `${authDetail ?? 'Authenticated'} · default model: ${configured}`,
+        ? authDetail
+        : `${authDetail} · default model: ${configured}`,
     }
   }
 
@@ -497,7 +602,13 @@ export class CodexDriver implements HarnessDriver {
       permissionMode: input.permissionMode ?? 'workspace-write',
       ...(input.metadata === undefined ? {} : { metadata: input.metadata }),
     }
-    return new CodexSession(`codex-${randomUUID()}`, state, this.executable, false)
+    return new CodexSession(
+      `codex-${randomUUID()}`,
+      state,
+      () => this.currentExecutable(),
+      () => this.config,
+      false,
+    )
   }
 
   async resume(input: HarnessSessionResume): Promise<HarnessSession> {
@@ -506,7 +617,13 @@ export class CodexDriver implements HarnessDriver {
       ...(input.model === undefined ? {} : { model: input.model }),
       ...(input.permissionMode === undefined ? {} : { permissionMode: input.permissionMode }),
     }
-    return new CodexSession(`codex-${randomUUID()}`, state, this.executable, true)
+    return new CodexSession(
+      `codex-${randomUUID()}`,
+      state,
+      () => this.currentExecutable(),
+      () => this.config,
+      true,
+    )
   }
 }
 

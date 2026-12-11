@@ -11,6 +11,7 @@ import {
   type HarnessApprovalDecision,
   type HarnessDiagnostics,
   type HarnessDriver,
+  type HarnessDriverConfig,
   type HarnessEvent,
   type HarnessModelCatalog,
   type HarnessSession,
@@ -42,6 +43,7 @@ function makeFakeDriver(options: {
   id?: string
   displayName?: string
   diagnose?: () => Promise<HarnessDiagnostics>
+  configure?: (config: HarnessDriverConfig) => void
   eventsPerTurn: (input: HarnessTurnInput, session: FakeSession) => AsyncIterable<HarnessEvent>
 }): {
   driver: HarnessDriver
@@ -108,6 +110,7 @@ function makeFakeDriver(options: {
       return makeSession(input.state)
     },
     ...(options.diagnose === undefined ? {} : { diagnose: options.diagnose }),
+    ...(options.configure === undefined ? {} : { configure: options.configure }),
   }
 
   return { driver, created, resumed, permissionChanges, modelChanges, approvals }
@@ -362,6 +365,7 @@ describe('DriverAgentFactory and DriverAgent (independent of AgentLoop and LlmRu
         version: '1.2.3',
         authenticated: true,
         detail: 'Signed in via OAuth',
+        config: { hasApiKey: false },
       },
       {
         id: 'fake-auth',
@@ -371,6 +375,7 @@ describe('DriverAgentFactory and DriverAgent (independent of AgentLoop and LlmRu
         authenticated: false,
         detail: 'Not logged in',
         hint: 'Run `fake-auth login`',
+        config: { hasApiKey: false },
       },
       {
         id: 'fake-err',
@@ -378,6 +383,8 @@ describe('DriverAgentFactory and DriverAgent (independent of AgentLoop and LlmRu
         status: 'error',
         authenticated: false,
         detail: 'probe timed out',
+        rawError: 'probe timed out',
+        config: { hasApiKey: false },
       },
       {
         id: 'fake-basic',
@@ -385,7 +392,69 @@ describe('DriverAgentFactory and DriverAgent (independent of AgentLoop and LlmRu
         status: 'ready',
         authenticated: true,
         detail: 'Driver mounted',
+        config: { hasApiKey: false },
       },
     ])
+  })
+
+  it('saves, redacts, resets driver config live, and tracks onboarding completion', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(AgentRegistry)
+    ctx.provide('typert', {
+      registerRemote: () => () => {},
+    } as never)
+
+    let activeConfig: HarnessDriverConfig = {}
+    const configurableDriver = makeFakeDriver({
+      id: 'fake-configurable',
+      displayName: 'Fake Configurable',
+      configure: (cfg) => { activeConfig = cfg },
+      diagnose: async () => ({
+        status: activeConfig.apiKey ? 'ready' : 'needs-auth',
+        executablePath: activeConfig.executablePath ?? '/usr/bin/fake',
+        authenticated: Boolean(activeConfig.apiKey),
+        detail: activeConfig.apiKey ? 'Authenticated via API key' : 'Sign in required',
+      }),
+      eventsPerTurn: async function* () {},
+    })
+
+    await ctx.plugin(HarnessRuntimeService, [configurableDriver.driver])
+
+    expect(await ctx.harnessRuntime.getOnboardingState()).toEqual({ completed: false })
+    expect(await ctx.harnessRuntime.completeOnboarding()).toEqual({ completed: true })
+    expect(await ctx.harnessRuntime.getOnboardingState()).toEqual({ completed: true })
+
+    const updated = await ctx.harnessRuntime.saveConfig({
+      harness: 'fake-configurable',
+      executablePath: '/opt/custom/fake',
+      apiKey: 'sk-ant-secret-9876',
+      baseUrl: 'https://proxy.example.com',
+      defaultModel: 'custom-model',
+      extraEnv: { HTTP_PROXY: 'http://127.0.0.1:7890' },
+    })
+
+    expect(activeConfig).toEqual({
+      executablePath: '/opt/custom/fake',
+      apiKey: 'sk-ant-secret-9876',
+      baseUrl: 'https://proxy.example.com',
+      defaultModel: 'custom-model',
+      extraEnv: { HTTP_PROXY: 'http://127.0.0.1:7890' },
+    })
+    expect(updated.status).toBe('ready')
+    expect(updated.config).toEqual({
+      executablePath: '/opt/custom/fake',
+      hasApiKey: true,
+      apiKeyPreview: 'sk-••••9876',
+      baseUrl: 'https://proxy.example.com',
+      defaultModel: 'custom-model',
+      extraEnv: { HTTP_PROXY: 'http://127.0.0.1:7890' },
+    })
+
+    const reset = await ctx.harnessRuntime.resetConfig('fake-configurable')
+    expect(activeConfig).toEqual({})
+    expect(reset.status).toBe('needs-auth')
+    expect(reset.config).toEqual({ hasApiKey: false })
   })
 })

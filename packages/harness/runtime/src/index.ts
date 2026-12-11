@@ -33,11 +33,15 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, realpath } from 'node:fs/promises'
 import { DriverAgentFactory } from './driver-agent-factory.ts'
 import { driverInboxProjectionDefinition } from './driver-inbox.ts'
+import { HarnessConfigStore, toConfigView } from './config-store.ts'
 import { HarnessSessionStore } from './store.ts'
 import type {
+  HarnessConfigUpdate,
+  HarnessConfigView,
   HarnessDescriptor,
   HarnessEnvironmentStatus,
   HarnessModelCatalogResult,
+  HarnessOnboardingState,
   HarnessSelectModelRequest,
   HarnessSelectModelResult,
   HarnessSessionInfo,
@@ -49,6 +53,7 @@ export { DriverAgent } from './driver-agent.ts'
 export { DriverAgentFactory } from './driver-agent-factory.ts'
 export { DriverInbox, driverInboxProjectionDefinition } from './driver-inbox.ts'
 export { DriverStreamAttempt } from './driver-stream.ts'
+export { HarnessConfigStore, maskSecret, toConfigView } from './config-store.ts'
 export {
   buildClaudeAskUserAnswers,
   formatHarnessApprovalReason,
@@ -79,11 +84,22 @@ interface CachedModels {
   readonly expiresAt: number
 }
 
+interface MinimalCredentialsService {
+  describe?: (ref: string) => Promise<{ configured?: boolean; masked?: string }>
+  set?: (ref: string, value: string) => Promise<void>
+  delete?: (ref: string) => Promise<void>
+}
+
+interface MinimalSettingsService {
+  describe?: () => { namespaces?: readonly { ns?: string; value?: Record<string, unknown> }[] }
+}
+
 /** Host service mounting independent external HarnessDriver AgentFactories and `harness` Remotes. */
 export class HarnessRuntimeService extends TypertRemoteService {
   static inject = ['agents', 'sessions', 'sessionProjections', 'typert']
 
   private readonly store = new HarnessSessionStore()
+  private readonly configStore = new HarnessConfigStore()
   private readonly factories = new Map<string, DriverAgentFactory>()
   private readonly ownedHandles = new Map<SessionId, AgentHandle>()
   private readonly modelCache = new Map<string, CachedModels>()
@@ -96,6 +112,7 @@ export class HarnessRuntimeService extends TypertRemoteService {
 
   protected async [Service.init](): Promise<void> {
     await this.store.open(this.ctx)
+    await this.configStore.open(this.ctx)
     this.modelProjection = await this.ctx.sessionProjections.register(modelSelectionProjectionDefinition)
     this.inboxProjection = await this.ctx.sessionProjections.register(driverInboxProjectionDefinition)
 
@@ -116,6 +133,7 @@ export class HarnessRuntimeService extends TypertRemoteService {
       const factories = [...this.factories.values()]
       this.factories.clear()
       await Promise.allSettled(factories.map(f => f.dispose()))
+      await this.configStore.close()
       await this.store.close()
     }, 'harnessRuntime: dispose factories, handles, and binding store')
   }
@@ -126,6 +144,10 @@ export class HarnessRuntimeService extends TypertRemoteService {
    * @returns disposer unregistering the factory.
    */
   mountDriver(driver: HarnessDriver): () => Promise<void> | void {
+    const saved = this.configStore.getConfig(driver.id)
+    if (saved !== undefined) {
+      driver.configure?.(saved)
+    }
     const factory = new DriverAgentFactory(
       this.ctx,
       driver,
@@ -168,99 +190,223 @@ export class HarnessRuntimeService extends TypertRemoteService {
   /**
    * Probe local installation, CLI version, and authentication status for all
    * registered harnesses (Claude Code, Codex, Antigravity, and DSH Standard).
-   * @returns environment readiness cards for the Settings page.
+   * @returns environment readiness rows with wire-safe saved config for Settings and Onboarding.
    */
   @Remote
   async checkEnvironments(): Promise<readonly HarnessEnvironmentStatus[]> {
     const probes: Promise<HarnessEnvironmentStatus>[] = []
 
     for (const factory of this.factories.values()) {
-      const driver = factory.driver
-      probes.push((async (): Promise<HarnessEnvironmentStatus> => {
-        if (driver.diagnose === undefined) {
-          return {
-            id: driver.id,
-            name: driver.displayName,
-            status: 'ready',
-            authenticated: true,
-            detail: 'Driver mounted',
-          }
-        }
-        const ac = new AbortController()
-        const timer = setTimeout(() => { ac.abort() }, 10_000)
-        try {
-          const diag = await driver.diagnose(ac.signal)
-          return {
-            id: driver.id,
-            name: driver.displayName,
-            status: diag.status,
-            ...(diag.executablePath === undefined ? {} : { executablePath: diag.executablePath }),
-            ...(diag.version === undefined ? {} : { version: diag.version }),
-            authenticated: diag.authenticated ?? diag.status === 'ready',
-            ...(diag.detail === undefined ? {} : { detail: diag.detail }),
-            ...(diag.hint === undefined ? {} : { hint: diag.hint }),
-          }
-        } catch (error: unknown) {
-          return {
-            id: driver.id,
-            name: driver.displayName,
-            status: 'error',
-            authenticated: false,
-            detail: errorChain(error),
-          }
-        } finally {
-          clearTimeout(timer)
-        }
-      })())
+      probes.push(this.probeExternalDriver(factory.driver))
     }
 
     if (this.ctx.agents.hasFactory(DEFAULT_AGENT_FACTORY)) {
-      probes.push((async (): Promise<HarnessEnvironmentStatus> => {
-        const llm = this.ctx.get('llm') as
-          { listProviders: () => readonly { id: string }[]; listModels: (provider: string) => Promise<readonly unknown[]> }
-          | undefined
-        if (llm === undefined) {
-          return {
-            id: STANDARD_DESCRIPTOR.id,
-            name: STANDARD_DESCRIPTOR.name,
-            status: 'needs-auth',
-            authenticated: false,
-            detail: 'No native LLM providers mounted',
-            hint: 'Configure an API key or sign in under Settings → Models / Account.',
-          }
-        }
-        const providers = llm.listProviders()
-        let modelCount = 0
-        for (const p of providers) {
-          try {
-            const list = await llm.listModels(p.id)
-            modelCount += list.length
-          } catch {
-            // Unconfigured providers reject listModels until credentials are saved; count remaining providers.
-            continue
-          }
-        }
-        if (modelCount > 0) {
-          return {
-            id: STANDARD_DESCRIPTOR.id,
-            name: STANDARD_DESCRIPTOR.name,
-            status: 'ready',
-            authenticated: true,
-            detail: `${providers.length} provider(s) · ${modelCount} model(s) configured`,
-          }
-        }
-        return {
-          id: STANDARD_DESCRIPTOR.id,
-          name: STANDARD_DESCRIPTOR.name,
-          status: 'needs-auth',
-          authenticated: false,
-          detail: 'No native DSH models configured yet',
-          hint: 'Sign in with a DeepSeek account or add an API key under Settings → Models.',
-        }
-      })())
+      probes.push(this.probeStandard())
     }
 
     return Promise.all(probes)
+  }
+
+  /**
+   * Save per-harness configuration overrides, apply them live to the mounted driver
+   * (or native DeepSeek credentials for Standard), clear cached models, and immediately re-probe.
+   * @param update - user configuration changes from Settings or Onboarding.
+   * @returns refreshed environment status for the updated harness.
+   */
+  @Remote
+  async saveConfig(update: HarnessConfigUpdate): Promise<HarnessEnvironmentStatus> {
+    if (update.harness === DEFAULT_AGENT_FACTORY) {
+      if (!this.ctx.agents.hasFactory(DEFAULT_AGENT_FACTORY)) {
+        throw new RemoteError('harness/not-found', `unknown harness "${update.harness}"`, {
+          harness: update.harness,
+        })
+      }
+      const ref = this.resolveDeepSeekApiKeyRef()
+      const credentials = this.ctx.get('credentials') as MinimalCredentialsService | undefined
+      if (ref !== undefined && credentials !== undefined) {
+        if (update.clearApiKey === true) {
+          await credentials.delete?.(ref)
+        } else if (update.apiKey !== undefined && update.apiKey.trim() !== '') {
+          await credentials.set?.(ref, update.apiKey.trim())
+        }
+      }
+      return this.probeStandard()
+    }
+
+    const factory = this.factories.get(update.harness)
+    if (factory === undefined) {
+      throw new RemoteError('harness/not-found', `unknown external harness "${update.harness}"`, {
+        harness: update.harness,
+      })
+    }
+    const next = await this.configStore.updateConfig(update)
+    factory.driver.configure?.(next)
+    this.modelCache.delete(update.harness)
+    return this.probeExternalDriver(factory.driver)
+  }
+
+  /**
+   * Reset all user overrides for one harness back to auto-detection and re-probe.
+   * @param harness - target harness factory identifier.
+   * @returns refreshed environment status after reset.
+   */
+  @Remote
+  async resetConfig(harness: string): Promise<HarnessEnvironmentStatus> {
+    if (harness === DEFAULT_AGENT_FACTORY) {
+      const ref = this.resolveDeepSeekApiKeyRef()
+      const credentials = this.ctx.get('credentials') as MinimalCredentialsService | undefined
+      if (ref !== undefined) {
+        await credentials?.delete?.(ref)
+      }
+      return this.probeStandard()
+    }
+    const factory = this.factories.get(harness)
+    if (factory === undefined) {
+      throw new RemoteError('harness/not-found', `unknown external harness "${harness}"`, { harness })
+    }
+    await this.configStore.resetConfig(harness)
+    factory.driver.configure?.({})
+    this.modelCache.delete(harness)
+    return this.probeExternalDriver(factory.driver)
+  }
+
+  /**
+   * Read whether the multi-agent first-run setup wizard has been completed.
+   * @returns onboarding completion status.
+   */
+  @Remote
+  getOnboardingState(): Promise<HarnessOnboardingState> {
+    return Promise.resolve({ completed: this.configStore.isOnboardingCompleted() })
+  }
+
+  /**
+   * Mark the multi-agent first-run setup wizard as completed so it does not reopen automatically.
+   * @returns updated onboarding state.
+   */
+  @Remote
+  async completeOnboarding(): Promise<HarnessOnboardingState> {
+    await this.configStore.setOnboardingCompleted(true)
+    return { completed: true }
+  }
+
+  private resolveDeepSeekApiKeyRef(): string | undefined {
+    const settings = this.ctx.get('settings') as MinimalSettingsService | undefined
+    const namespaces = settings?.describe?.().namespaces
+    if (Array.isArray(namespaces)) {
+      const deepseek = namespaces.find(ns => ns.ns === 'llm-deepseek')
+      const ref = deepseek?.value?.['apiKeyEnv']
+      if (typeof ref === 'string' && ref !== '') return ref
+    }
+    return 'DEEPSEEK_API_KEY'
+  }
+
+  private async probeExternalDriver(driver: HarnessDriver): Promise<HarnessEnvironmentStatus> {
+    const config = toConfigView(this.configStore.getConfig(driver.id))
+    if (driver.diagnose === undefined) {
+      return {
+        id: driver.id,
+        name: driver.displayName,
+        status: 'ready',
+        authenticated: true,
+        detail: 'Driver mounted',
+        config,
+      }
+    }
+    const ac = new AbortController()
+    const timer = setTimeout(() => { ac.abort() }, 10_000)
+    try {
+      const diag = await driver.diagnose(ac.signal)
+      return {
+        id: driver.id,
+        name: driver.displayName,
+        status: diag.status,
+        ...(diag.executablePath === undefined ? {} : { executablePath: diag.executablePath }),
+        ...(diag.version === undefined ? {} : { version: diag.version }),
+        authenticated: diag.authenticated ?? diag.status === 'ready',
+        ...(diag.detail === undefined ? {} : { detail: diag.detail }),
+        ...(diag.hint === undefined ? {} : { hint: diag.hint }),
+        ...(diag.commandHint === undefined ? {} : { commandHint: diag.commandHint }),
+        ...(diag.rawError === undefined ? {} : { rawError: diag.rawError }),
+        config,
+      }
+    } catch (error: unknown) {
+      const raw = errorChain(error)
+      return {
+        id: driver.id,
+        name: driver.displayName,
+        status: 'error',
+        authenticated: false,
+        detail: raw.split('\n')[0]?.trim().slice(0, 200) || 'Probe failed',
+        rawError: raw,
+        config,
+      }
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  private async probeStandard(): Promise<HarnessEnvironmentStatus> {
+    const ref = this.resolveDeepSeekApiKeyRef()
+    const credentials = this.ctx.get('credentials') as MinimalCredentialsService | undefined
+    let standardConfig: HarnessConfigView = { hasApiKey: false }
+    if (ref !== undefined && credentials?.describe !== undefined) {
+      let info: { configured?: boolean; masked?: string } | undefined
+      try {
+        info = await credentials.describe(ref)
+      } catch (_credentialsUnavailable: unknown) {
+        // Credential store is optional in minimal test harnesses.
+      }
+      if (info !== undefined) {
+        standardConfig = {
+          hasApiKey: info.configured === true,
+          ...(typeof info.masked === 'string' && info.masked !== '' ? { apiKeyPreview: info.masked } : {}),
+        }
+      }
+    }
+    const llm = this.ctx.get('llm') as
+      { listProviders: () => readonly { id: string }[]; listModels: (provider: string) => Promise<readonly unknown[]> }
+      | undefined
+    if (llm === undefined) {
+      return {
+        id: STANDARD_DESCRIPTOR.id,
+        name: STANDARD_DESCRIPTOR.name,
+        status: 'needs-auth',
+        authenticated: false,
+        detail: 'No native LLM providers mounted',
+        hint: 'Enter a DeepSeek API key below, or open Settings → Models / Account.',
+        config: standardConfig,
+      }
+    }
+    const providers = llm.listProviders()
+    let modelCount = 0
+    for (const p of providers) {
+      try {
+        const list = await llm.listModels(p.id)
+        modelCount += list.length
+      } catch {
+        // Unconfigured providers reject listModels until credentials are saved; count remaining providers.
+        continue
+      }
+    }
+    if (modelCount > 0) {
+      return {
+        id: STANDARD_DESCRIPTOR.id,
+        name: STANDARD_DESCRIPTOR.name,
+        status: 'ready',
+        authenticated: true,
+        detail: `${providers.length} provider(s) · ${modelCount} model(s) configured`,
+        config: standardConfig,
+      }
+    }
+    return {
+      id: STANDARD_DESCRIPTOR.id,
+      name: STANDARD_DESCRIPTOR.name,
+      status: 'needs-auth',
+      authenticated: false,
+      detail: 'No native DSH models configured yet',
+      hint: 'Enter a DeepSeek API key below, or configure additional providers under Settings → Models.',
+      config: standardConfig,
+    }
   }
 
   /**

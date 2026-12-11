@@ -23,10 +23,12 @@ import type {} from '@deepseek-ai/dsh-client-ui-model-selection/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
+import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import remote from '@deepseek-ai/dsh-harness-runtime/remote'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
+import { HarnessBrandMark, HarnessBrandName, HarnessHeroBrandMark } from './HarnessBrand.tsx'
 import { HarnessHeaderBadge, type HarnessHeaderBadgeInjected } from './HarnessHeaderBadge.tsx'
 import {
   HarnessHeroControls,
@@ -34,6 +36,7 @@ import {
   type StandardPresetChoice,
 } from './HarnessHeroControls.tsx'
 import { HarnessModelSelect, type HarnessModelSelectInjected } from './HarnessModelSelect.tsx'
+import { HarnessOnboardingModal, type HarnessOnboardingInjected } from './HarnessOnboardingModal.tsx'
 import { HarnessSettingsSection, type HarnessSettingsSectionInjected } from './HarnessSettingsSection.tsx'
 import { de, en, es, fr, HARNESS_LOCALE_NS, ja, pt, ru, zh } from './locales.ts'
 import { HarnessClientStore } from './store.ts'
@@ -140,6 +143,49 @@ function registerUi(ctx: ClientContext): void {
     },
   }, HarnessModelSelect))
 
+  const checkEnvironments = async () => {
+    const res = await ctx.remote.harness.checkEnvironments()
+    if (!res.ok) throw new Error(res.error.message)
+    return res.value
+  }
+  const saveConfig = async (update: Parameters<typeof ctx.remote.harness.saveConfig>[0]) => {
+    const res = await ctx.remote.harness.saveConfig(update)
+    if (!res.ok) throw new Error(res.error.message)
+    return res.value
+  }
+  const resetConfig = async (harness: string) => {
+    const res = await ctx.remote.harness.resetConfig(harness)
+    if (!res.ok) throw new Error(res.error.message)
+    return res.value
+  }
+  const getOnboardingState = async () => {
+    const res = await ctx.remote.harness.getOnboardingState()
+    if (!res.ok) throw new Error(res.error.message)
+    return res.value
+  }
+  const completeOnboarding = async () => {
+    const res = await ctx.remote.harness.completeOnboarding()
+    if (!res.ok) throw new Error(res.error.message)
+    return res.value
+  }
+
+  // Clean brand marks & name without the local-build version pill or upstream DeepSeek whale.
+  ctx.slots.inject('sidebar.brand.mark', () => ctx.slots.register({
+    name: 'sidebar.brand.mark',
+    priority: -10,
+  }, HarnessBrandMark))
+
+  ctx.slots.inject('sidebar.brand.name', () => ctx.slots.register({
+    name: 'sidebar.brand.name',
+    priority: -10,
+    locale: HARNESS_LOCALE_NS,
+  }, HarnessBrandName))
+
+  ctx.slots.inject('conversation.hero.brand.mark', () => ctx.slots.register({
+    name: 'conversation.hero.brand.mark',
+    priority: -10,
+  }, HarnessHeroBrandMark))
+
   ctx.slots.inject('settings.section', () => ctx.slots.register({
     name: 'settings.section',
     id: 'harnesses',
@@ -147,13 +193,25 @@ function registerUi(ctx: ClientContext): void {
     label: () => ctx.locale.bind(HARNESS_LOCALE_NS)('settings.nav'),
     locale: HARNESS_LOCALE_NS,
     inject: (): HarnessSettingsSectionInjected => ({
-      checkEnvironments: async () => {
-        const res = await ctx.remote.harness.checkEnvironments()
-        if (!res.ok) throw new Error(res.error.message)
-        return res.value
-      },
+      checkEnvironments,
+      saveConfig,
+      resetConfig,
     }),
   }, HarnessSettingsSection))
+
+  ctx.slots.inject('settings.onboarding', () => ctx.slots.register({
+    name: 'settings.onboarding',
+    id: 'harness-setup',
+    order: -200,
+    locale: HARNESS_LOCALE_NS,
+    inject: (): HarnessOnboardingInjected => ({
+      getOnboardingState,
+      completeOnboarding,
+      checkEnvironments,
+      saveConfig,
+      resetConfig,
+    }),
+  }, HarnessOnboardingModal))
 }
 
 /**

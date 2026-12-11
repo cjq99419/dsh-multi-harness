@@ -105,6 +105,46 @@ export interface HarnessSessionBinding {
   readonly cwd?: string
 }
 
+/** Wire-safe view of a user's stored configuration for one harness (never carries plaintext secrets). */
+export interface HarnessConfigView {
+  /** Custom CLI executable path overriding PATH / auto-discovery. */
+  readonly executablePath?: string
+  /** Whether an API key override is currently stored for this harness. */
+  readonly hasApiKey: boolean
+  /** Masked preview of the stored API key (for example `sk-••••1234`), when stored. */
+  readonly apiKeyPreview?: string
+  /** Custom API base URL override, when configured. */
+  readonly baseUrl?: string
+  /** Custom default model id override, when configured. */
+  readonly defaultModel?: string
+  /** Additional user-configured environment variables passed to the harness CLI. */
+  readonly extraEnv?: Readonly<Record<string, string>>
+}
+
+/** Partial configuration update submitted from Settings or the setup wizard. */
+export interface HarnessConfigUpdate {
+  /** Target harness identifier (`claude-code`, `codex`, `antigravity`, `standard`). */
+  readonly harness: string
+  /** Custom CLI executable path (empty string clears override). */
+  readonly executablePath?: string
+  /** New API key to store (omitted leaves existing key untouched). */
+  readonly apiKey?: string
+  /** When true, removes any stored API key override. */
+  readonly clearApiKey?: boolean
+  /** Custom API base URL (empty string clears override). */
+  readonly baseUrl?: string
+  /** Custom default model id (empty string clears override). */
+  readonly defaultModel?: string
+  /** Full replacement map of custom environment variables. */
+  readonly extraEnv?: Readonly<Record<string, string>>
+}
+
+/** First-run multi-agent onboarding completion status. */
+export interface HarnessOnboardingState {
+  /** Whether the user has already completed or skipped the setup wizard. */
+  readonly completed: boolean
+}
+
 /** Local environment & authentication diagnostics for one harness in Settings. */
 export interface HarnessEnvironmentStatus {
   /** Stable factory identifier (`standard`, `claude-code`, `codex`, `antigravity`). */
@@ -123,6 +163,12 @@ export interface HarnessEnvironmentStatus {
   readonly detail?: string
   /** Actionable install/login guidance when status is not `'ready'`. */
   readonly hint?: string
+  /** Single copyable terminal command for installing or signing in, when applicable. */
+  readonly commandHint?: string
+  /** Optional raw technical stderr/error detail shown only inside a collapsed disclosure. */
+  readonly rawError?: string
+  /** Current saved user configuration (secrets redacted). */
+  readonly config?: HarnessConfigView
 }
 
 declare module '@deepseek-ai/dsh-typert-protocol' {

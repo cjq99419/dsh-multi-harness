@@ -1,20 +1,24 @@
 /**
- * Settings section (`settings.section`, id: `'harnesses'`) probing local
- * Claude Code, Codex, Antigravity, and DSH Standard environments.
+ * Settings section (`settings.section`, id: `'harnesses'`) providing a graphical
+ * table and inline forms for configuring local Claude Code, Codex, Antigravity,
+ * and DSH Standard environments.
  *
  * @module @deepseek-ai/dsh-harness-runtime/client/HarnessSettingsSection
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { IconLayersOutlineRegular, IconRefreshOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconRefreshOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
-import type { HarnessEnvironmentStatus } from '../types.ts'
+import type { HarnessConfigUpdate, HarnessEnvironmentStatus } from '../types.ts'
+import { HarnessConfigTable } from './HarnessConfigTable.tsx'
 import css from './HarnessSettingsSection.module.css'
 
-/** Registration-side business face for the Settings -> Harnesses environment section. */
+/** Registration-side business face for the Settings -> Harnesses section. */
 export interface HarnessSettingsSectionInjected {
   checkEnvironments: () => Promise<readonly HarnessEnvironmentStatus[]>
+  saveConfig: (update: HarnessConfigUpdate) => Promise<HarnessEnvironmentStatus>
+  resetConfig: (harness: string) => Promise<HarnessEnvironmentStatus>
 }
 
 export type HarnessSettingsSectionProps =
@@ -23,13 +27,15 @@ export type HarnessSettingsSectionProps =
   & InjectFace<HarnessSettingsSectionInjected>
 
 /**
- * Render local CLI installation, version, and authentication diagnostics for all harnesses.
+ * Render the graphical agent harness configuration table and live environment probes.
  *
- * @param props - Slot runtime, locale translator, and host probe callback.
+ * @param props - Slot runtime, locale translator, and host config/probe callbacks.
  * @returns Settings section element.
  */
 export function HarnessSettingsSection({
   checkEnvironments,
+  saveConfig,
+  resetConfig,
   t,
 }: HarnessSettingsSectionProps) {
   const [items, setItems] = useState<readonly HarnessEnvironmentStatus[]>([])
@@ -67,26 +73,22 @@ export function HarnessSettingsSection({
     void runCheck()
   }, [runCheck])
 
-  const statusMeta = (
-    status: HarnessEnvironmentStatus['status'],
-  ): { label: string; className: string | undefined } => {
-    switch (status) {
-      case 'ready':
-        return { label: t('settings.status.ready'), className: css.statusReady }
-      case 'needs-auth':
-        return { label: t('settings.status.needsAuth'), className: css.statusWarn }
-      case 'missing':
-        return { label: t('settings.status.missing'), className: css.statusError }
-      case 'error':
-        return { label: t('settings.status.error'), className: css.statusError }
-    }
-  }
+  const readyCount = items.filter(item => item.status === 'ready').length
 
   return (
     <section className={css.section} data-harness-settings-section="">
       <div className={css.header}>
         <div className={css.headingGroup}>
-          <h2 className={css.title}>{t('settings.title')}</h2>
+          <div className={css.titleRow}>
+            <h2 className={css.title}>{t('settings.title')}</h2>
+            {items.length > 0 ? (
+              <span className={css.summaryBadge}>
+                {t('settings.readySummary')
+                  .replace('{ready}', String(readyCount))
+                  .replace('{total}', String(items.length))}
+              </span>
+            ) : null}
+          </div>
           <p className={css.intro}>{t('settings.intro')}</p>
         </div>
         <button
@@ -106,45 +108,15 @@ export function HarnessSettingsSection({
       {loading && items.length === 0 ? (
         <div className={css.loading}>{t('settings.checking')}</div>
       ) : (
-        <ul className={css.cards}>
-          {items.map((item) => {
-            const badge = statusMeta(item.status)
-            return (
-              <li
-                key={item.id}
-                className={css.card}
-                data-harness-env-card={item.id}
-                data-harness-env-status={item.status}
-              >
-                <div className={css.cardTop}>
-                  <div className={css.cardTitleRow}>
-                    <IconLayersOutlineRegular size={15} />
-                    <span className={css.cardTitle}>{item.name}</span>
-                    {item.version !== undefined ? (
-                      <span className={css.version}>{item.version}</span>
-                    ) : null}
-                  </div>
-                  <span className={[css.statusPill, badge.className].filter(Boolean).join(' ')}>
-                    <span className={css.dot} />
-                    {badge.label}
-                  </span>
-                </div>
-
-                <div className={css.meta}>
-                  {item.detail !== undefined ? <span>{item.detail}</span> : null}
-                  {item.executablePath !== undefined ? (
-                    <div className={css.pathRow}>
-                      <span>{t('settings.pathLabel')}</span>
-                      <code className={css.pathCode}>{item.executablePath}</code>
-                    </div>
-                  ) : null}
-                </div>
-
-                {item.hint !== undefined ? <p className={css.hint}>{item.hint}</p> : null}
-              </li>
-            )
-          })}
-        </ul>
+        <HarnessConfigTable
+          items={items}
+          saveConfig={saveConfig}
+          resetConfig={resetConfig}
+          onItemUpdated={(updated) => {
+            setItems(prev => prev.map(row => (row.id === updated.id ? updated : row)))
+          }}
+          t={t}
+        />
       )}
     </section>
   )
