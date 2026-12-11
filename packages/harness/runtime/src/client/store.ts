@@ -70,7 +70,7 @@ export class HarnessClientStore {
 
   constructor(private readonly ctx: ClientContext) {
     this.store = createSnapshotStore<HarnessClientState>({
-      harnesses: [{ id: 'standard', name: 'Standard', supportsPresets: true }],
+      harnesses: [{ id: 'standard', name: 'DSH (Standard)', supportsPresets: true }],
       stagedHarness: readStoredHarness(),
       sessionHarness: {},
       catalogs: {},

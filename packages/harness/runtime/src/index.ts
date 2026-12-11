@@ -66,7 +66,7 @@ declare module '@deepseek-ai/cordis' {
 
 const STANDARD_DESCRIPTOR: HarnessDescriptor = {
   id: DEFAULT_AGENT_FACTORY,
-  name: 'Standard',
+  name: 'DSH (Standard)',
   supportsPresets: true,
 }
 

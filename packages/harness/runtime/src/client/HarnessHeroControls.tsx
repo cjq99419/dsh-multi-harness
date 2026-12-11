@@ -15,6 +15,7 @@ import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import {
   IconAgentPresetOutlineRegular,
   IconChevronDownOutlineRegular,
+  IconLayersOutlineRegular,
   Menu,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
@@ -142,10 +143,12 @@ export function HarnessHeroControls({
             aria-haspopup="menu"
             aria-expanded={harnessMenuOpen}
             aria-label={t('chip.menuLabel')}
+            title={t('chip.menuLabel')}
             data-harness-chip=""
             data-harness-id={activeHarnessId}
             onClick={() => { setHarnessMenuOpen(open => !open) }}
           >
+            <IconLayersOutlineRegular size={14} />
             <span>{state.switching ? t('chip.switching') : (activeHarness?.name ?? activeHarnessId)}</span>
             <IconChevronDownOutlineRegular size={12} className={css.chevron} />
           </button>
