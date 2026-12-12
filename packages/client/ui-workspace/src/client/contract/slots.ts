@@ -32,10 +32,10 @@
  * they receive the captured row identity and render together before Archive.
  *
  * The browser entry additionally declares `list` seats per Session row
- * (`sidebar.session.row.leading`, `sidebar.session.row.trailing`, and
- * `sidebar.session.row.hover`) for ambient row decorations. They receive only
- * the row's Session identity; a Session binding would activate and retain
- * every listed Session.
+ * (`sidebar.session.row.leading`, `sidebar.session.row.identity`,
+ * `sidebar.session.row.trailing`, and `sidebar.session.row.hover`) for ambient
+ * row decorations. They receive only the row's Session identity; a Session
+ * binding would activate and retain every listed Session.
  */
 import type { ContextMenuTarget } from '@deepseek-ai/dsh-client-ui-context-menu/client'
 import type {
@@ -53,7 +53,7 @@ import type { SessionActivity, WorkspaceId, WorkspaceView } from '@deepseek-ai/d
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { ShortcutCatalogEntry } from '@deepseek-ai/dsh-client-shortcuts/client'
 import type { WorkspaceShortcutState } from '../shortcuts.ts'
-import type { StartSessionOptions } from '../navigation.ts'
+import type { SessionHierarchySnapshot, StartSessionOptions } from '../navigation.ts'
 import type {} from './toast.ts'
 import type { createWorkspaceViewStore } from '../stores.ts'
 
@@ -141,6 +141,15 @@ export interface SessionRowTrailingOwnerProps {
   readonly sessionId: SessionId
 }
 
+/**
+ * Owner share of the persistent row identity slot; renders on every non-blank
+ * Session row (active, idle, and archived) without binding the Session.
+ */
+export interface SessionRowIdentityOwnerProps {
+  /** Session this row shows. */
+  readonly sessionId: SessionId
+}
+
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface SlotMap {
     /** Directory-flow hole under the conversation empty-state picker (declared by the WorkspacePicker entry). */
@@ -165,6 +174,13 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
      * seat renders there, and its live status appears on the hover card only.
      */
     'sidebar.session.row.leading': { kind: 'list'; scope: 'root'; inline: true; owner: SessionRowScheduleOwnerProps }
+    /**
+     * Persistent identity icon/mark of one Session row (for example the owning
+     * agent harness icon), rendered in its own cell on every non-blank row
+     * including active, pending, unread, and archived rows as well as search
+     * results. Does not compete with live status dots or the idle leading seat.
+     */
+    'sidebar.session.row.identity': { kind: 'list'; scope: 'root'; inline: true; owner: SessionRowIdentityOwnerProps }
     /**
      * Non-interactive icons after the row's time label, before its pin marker,
      * in ascending `order`. On hover-capable devices, hidden while the row is
@@ -335,6 +351,8 @@ export type WorkspaceBrowserInjected = {
   unarchiveSession: (sessionId: SessionId) => Promise<void>
   /** Adopt a picked host directory as a real Workspace before targeting a Session. */
   createWorkspace: (input: { path: string }) => Promise<WorkspaceView>
+  /** Optional parent-child session nesting snapshot supplied by an external extension. */
+  sessionHierarchy?: HostObservable<SessionHierarchySnapshot>
 }
 
 /** The browser's declared viewing store handle, shared with the row actions that write view state. */
@@ -537,6 +555,7 @@ export type WorkspaceBrowserProps =
     | 'sidebar.workspaces.session.row.action'
     | 'sidebar.session.row.trailing'
     | 'sidebar.session.row.leading'
+    | 'sidebar.session.row.identity'
     | 'sidebar.session.row.hover'
   >
   & PropsStore<WorkspaceViewStoreHandle>

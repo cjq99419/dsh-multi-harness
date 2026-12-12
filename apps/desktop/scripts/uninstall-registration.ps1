@@ -1,6 +1,6 @@
 ﻿<# Remove only owned registrations; independently failed operations leave a diagnostic report. #>
 param([Parameter(Mandatory)][string]$Directory,
-    [string]$ExecutableName = 'DSH Multi Harness.exe',
+    [string]$ExecutableName = 'DSH Mesh.exe',
     [Parameter(Mandatory)][string]$EnvironmentKey,
     [Parameter(Mandatory)][string]$OwnerKey,
     [Parameter(Mandatory)][string]$ProtocolKey,

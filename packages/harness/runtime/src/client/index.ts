@@ -37,6 +37,7 @@ import {
 } from './HarnessHeroControls.tsx'
 import { HarnessModelSelect, type HarnessModelSelectInjected } from './HarnessModelSelect.tsx'
 import { HarnessOnboardingModal, type HarnessOnboardingInjected } from './HarnessOnboardingModal.tsx'
+import { HarnessSessionHoverBadge, HarnessSessionRowIcon, type HarnessSessionRowInjected } from './HarnessSessionRowIcon.tsx'
 import { HarnessSettingsSection, type HarnessSettingsSectionInjected } from './HarnessSettingsSection.tsx'
 import { de, en, es, fr, HARNESS_LOCALE_NS, ja, pt, ru, zh } from './locales.ts'
 import { HarnessClientStore } from './store.ts'
@@ -55,6 +56,9 @@ function registerUi(ctx: ClientContext): void {
 
   const clientStore = new HarnessClientStore(ctx)
   ctx.effect(() => () => { clientStore.dispose() }, 'harness-runtime: store')
+  void clientStore.loadHarnesses()
+  void clientStore.loadAllSessionHarnesses()
+  ctx.effect(() => clientStore.watchNewSessions(), 'harness-runtime: watch new sessions')
 
   const loadStandardPresets = async (): Promise<readonly StandardPresetChoice[]> => {
     const presetsRemote = ctx.get('remote.agentPresets') as {
@@ -185,6 +189,26 @@ function registerUi(ctx: ClientContext): void {
     name: 'conversation.hero.brand.mark',
     priority: -10,
   }, HarnessHeroBrandMark))
+
+  ctx.slots.inject('sidebar.session.row.identity', () => ctx.slots.register({
+    name: 'sidebar.session.row.identity',
+    id: 'harness-agent',
+    order: 10,
+    locale: HARNESS_LOCALE_NS,
+    inject: (): HarnessSessionRowInjected => ({
+      hooks: { harnessState: clientStore.store },
+    }),
+  }, HarnessSessionRowIcon))
+
+  ctx.slots.inject('sidebar.session.row.hover', () => ctx.slots.register({
+    name: 'sidebar.session.row.hover',
+    id: 'harness-agent',
+    order: 10,
+    locale: HARNESS_LOCALE_NS,
+    inject: (): HarnessSessionRowInjected => ({
+      hooks: { harnessState: clientStore.store },
+    }),
+  }, HarnessSessionHoverBadge))
 
   ctx.slots.inject('settings.section', () => ctx.slots.register({
     name: 'settings.section',

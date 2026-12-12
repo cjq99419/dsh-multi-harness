@@ -648,6 +648,145 @@ function folderPath(path: string): string {
   return (windows ? path.replaceAll('\\', '/') : path).replace(/\/+$/, '')
 }
 
+/** Result of nesting Session rows under visible parent coordinators across groups. */
+export interface NestedSessionGroupsResult {
+  readonly groups: readonly GroupNode[]
+  readonly childrenByParent: ReadonlyMap<SessionId, readonly SessionNode[]>
+  readonly rootOf: ReadonlyMap<SessionId, SessionId>
+}
+
+/** Result of nesting flat-list Session rows under visible parent coordinators. */
+export interface NestedFlatSessionsResult {
+  readonly roots: readonly SessionNode[]
+  readonly childrenByParent: ReadonlyMap<SessionId, readonly SessionNode[]>
+  readonly rootOf: ReadonlyMap<SessionId, SessionId>
+}
+
+function buildNestingMaps(
+  nodes: readonly SessionNode[],
+  parentByChild: Readonly<Record<string, SessionId>>,
+): {
+  readonly childrenByParent: Map<SessionId, SessionNode[]>
+  readonly adoptedChildIds: Set<SessionId>
+  readonly rootOf: Map<SessionId, SessionId>
+} {
+  const byId = new Map<SessionId, SessionNode>()
+  for (const node of nodes) byId.set(node.id, node)
+
+  const resolvedParent = new Map<SessionId, SessionId>()
+  for (const node of nodes) {
+    const rawParent = parentByChild[node.id]
+    if (rawParent === undefined || rawParent === node.id || !byId.has(rawParent)) continue
+    // Reject cyclic parent links before attaching children.
+    const seen = new Set<SessionId>([node.id])
+    let cursor: SessionId | undefined = rawParent
+    let cyclic = false
+    while (cursor !== undefined && byId.has(cursor)) {
+      if (seen.has(cursor)) {
+        cyclic = true
+        break
+      }
+      seen.add(cursor)
+      const next: SessionId | undefined = parentByChild[cursor]
+      cursor = next !== undefined && byId.has(next) ? next : undefined
+    }
+    if (!cyclic) resolvedParent.set(node.id, rawParent)
+  }
+
+  const childrenByParent = new Map<SessionId, SessionNode[]>()
+  const adoptedChildIds = new Set<SessionId>()
+  for (const node of nodes) {
+    const parentId = resolvedParent.get(node.id)
+    if (parentId === undefined) continue
+    adoptedChildIds.add(node.id)
+    const bucket = childrenByParent.get(parentId)
+    if (bucket === undefined) childrenByParent.set(parentId, [node])
+    else bucket.push(node)
+  }
+
+  const rootOf = new Map<SessionId, SessionId>()
+  for (const node of nodes) {
+    let root = node.id
+    let parent = resolvedParent.get(root)
+    while (parent !== undefined) {
+      root = parent
+      parent = resolvedParent.get(root)
+    }
+    rootOf.set(node.id, root)
+  }
+
+  return { childrenByParent, adoptedChildIds, rootOf }
+}
+
+function countTreeSubtree(
+  node: SessionNode,
+  childrenByParent: ReadonlyMap<SessionId, readonly SessionNode[]>,
+): number {
+  const kids = childrenByParent.get(node.id)
+  if (kids === undefined || kids.length === 0) return 1
+  let total = 1
+  for (const kid of kids) total += countTreeSubtree(kid, childrenByParent)
+  return total
+}
+
+/**
+ * Nest visible child sessions under their parent sessions across workspace groups
+ * (so isolated-worktree workers in Ungrouped follow their parent workspace).
+ * @param groups - Derived workspace groups from {@link deriveGroups}.
+ * @param parentByChild - Active child-to-parent SessionId mapping.
+ * @param current - Currently opened SessionId, used to keep `containsCurrent` accurate.
+ * @returns Filtered groups, parent-to-children map, and descendant-to-root index.
+ */
+export function nestSessionGroups(
+  groups: readonly GroupNode[],
+  parentByChild: Readonly<Record<string, SessionId>>,
+  current?: SessionId,
+): NestedSessionGroupsResult {
+  const allNodes = groups.flatMap(g => g.sessions)
+  const { childrenByParent, adoptedChildIds, rootOf } = buildNestingMaps(allNodes, parentByChild)
+  const currentRoot = current === undefined ? undefined : rootOf.get(current)
+
+  const nestedGroups: GroupNode[] = []
+  for (const group of groups) {
+    const rootSessions = group.sessions.filter(node => !adoptedChildIds.has(node.id))
+    if (group.key === UNGROUPED_KEY && group.sessions.length > 0 && rootSessions.length === 0) {
+      continue
+    }
+    let count = 0
+    let containsCurrent = false
+    for (const root of rootSessions) {
+      count += countTreeSubtree(root, childrenByParent)
+      if (root.id === current || root.id === currentRoot) containsCurrent = true
+    }
+    nestedGroups.push({
+      ...group,
+      sessions: rootSessions,
+      sessionCount: count,
+      containsCurrent,
+    })
+  }
+
+  return { groups: nestedGroups, childrenByParent, rootOf }
+}
+
+/**
+ * Nest visible child sessions under their parent sessions in flat list mode.
+ * @param rows - Flat derived session rows from {@link deriveFlat}.
+ * @param parentByChild - Active child-to-parent SessionId mapping.
+ * @returns Root session rows, parent-to-children map, and descendant-to-root index.
+ */
+export function nestFlatSessions(
+  rows: readonly SessionNode[],
+  parentByChild: Readonly<Record<string, SessionId>>,
+): NestedFlatSessionsResult {
+  const { childrenByParent, adoptedChildIds, rootOf } = buildNestingMaps(rows, parentByChild)
+  return {
+    roots: rows.filter(node => !adoptedChildIds.has(node.id)),
+    childrenByParent,
+    rootOf,
+  }
+}
+
 /**
  * Find the nearest registered ancestor, excluding the Workspace directory itself.
  * Paths use Host spelling; matching is case-sensitive, like Workspace identity.

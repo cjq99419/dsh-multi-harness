@@ -9,7 +9,7 @@
  * `sidebar.workspaces.session.row.action` list. Session and Workspace
  * hover cards are suppressed while their menu is open.
  */
-import { useEffect, useRef } from 'react'
+import { type CSSProperties, useEffect, useRef } from 'react'
 import clsx from 'clsx'
 import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
 import {
@@ -50,8 +50,18 @@ type RowRenderSlots = PropsRenderSlots<
   | 'sidebar.workspaces.session.row.action'
   | 'sidebar.session.row.trailing'
   | 'sidebar.session.row.leading'
+  | 'sidebar.session.row.identity'
   | 'sidebar.session.row.hover'
 >['renderSlot']
+
+function renderIdentitySlot(
+  renderSlot: PropsRenderSlots<'sidebar.session.row.identity'>['renderSlot'] | undefined,
+  sessionId: SessionNode['id'],
+) {
+  const content = renderSlot?.('sidebar.session.row.identity', { sessionId })
+  if (content === null || content === undefined || content === false) return null
+  return <span className={css.identitySlot}>{content}</span>
+}
 
 /** Row display title: blank rows show the localized New Session label. */
 function displayTitle(node: SessionNode, t: RowTranslate): string {
@@ -424,18 +434,20 @@ function SessionHoverContent({ node, cwd, now, renderSlot, t }: {
  * @param props.onUnarchive - unarchive an archived result row.
  * @param props.useSessionAccess - the browser root's Session access Hook; the restore control
  * appears only while the snapshot allows `workspace/unarchiveSession` for that Session.
+ * @param props.renderSlot - optional identity seat renderer for the result row.
  * @param props.t - Workspace-browser translation seat.
  * @returns the result row.
  */
 export function SearchResultItem({
-  result, currentId, onOpen, onUnarchive, useSessionAccess, t,
+  result, currentId, onOpen, onUnarchive, useSessionAccess, renderSlot, t,
 }: {
   result: SearchResultNode
   currentId: string | undefined
   onOpen: (id: SearchResultNode['id']) => void
   onUnarchive: (id: SearchResultNode['id']) => void
   t: RowTranslate
-} & Pick<WorkspaceBrowserProps, 'useSessionAccess'>) {
+} & Pick<WorkspaceBrowserProps, 'useSessionAccess'>
+& Partial<PropsRenderSlots<'sidebar.session.row.identity'>>) {
   const selected = result.id === currentId
   const canUnarchive = useSessionAccess(result.id, 'workspace/unarchiveSession')
   const statuses = sessionStatuses(result, t)
@@ -457,6 +469,7 @@ export function SearchResultItem({
             <SessionStatusDots statuses={statuses} />
           )}
         </span>
+        {renderIdentitySlot(renderSlot, result.id)}
         <span className={css.searchResultTitle}>{result.title || t('session.untitled')}</span>
         {result.archived && canUnarchive && (
           <span className={css.rowActions}>
@@ -513,6 +526,7 @@ export function SearchResultItem({
 export function SessionNodeItem({
   node, currentId, now, onOpen, onRenameRequest, renderSlot, renderFactorySlot, useContextMenuTarget,
   useContextMenu, onReveal, drag, home, useSessionAccess, t,
+  nestedDepth, nestedChildrenCount, nestedExpanded, onToggleNestedChildren, hasActiveHiddenChild,
 }: {
   useContextMenu: WorkspaceBrowserProps['useContextMenu']
   renderFactorySlot: WorkspaceBrowserProps['renderFactorySlot']
@@ -529,11 +543,22 @@ export function SessionNodeItem({
   drag?: RowDragProps | undefined
   /** Host account home; POSIX home-rooted hover paths display as `~`. */
   home?: string | undefined
+  /** Optional visual nesting depth inside a collapsible coordinator subtree. */
+  nestedDepth?: number | undefined
+  /** Total direct child count when this row anchors a nested subtree. */
+  nestedChildrenCount?: number | undefined
+  /** Whether nested child rows beneath this session are currently expanded. */
+  nestedExpanded?: boolean | undefined
+  /** Toggle expansion of direct child rows under this session. */
+  onToggleNestedChildren?: (() => void) | undefined
+  /** Whether a collapsed subtree contains the active or currently running session. */
+  hasActiveHiddenChild?: boolean | undefined
   t: RowTranslate
 } & Pick<WorkspaceBrowserProps, 'useSessionAccess'> & PropsRenderSlots<
   | 'sidebar.workspaces.session.row.action'
   | 'sidebar.session.row.trailing'
   | 'sidebar.session.row.leading'
+  | 'sidebar.session.row.identity'
   | 'sidebar.session.row.hover'
 >) {
   const { getTriggerProps } = useContextMenu()
@@ -569,6 +594,9 @@ export function SessionNodeItem({
     <div
       ref={rowRef}
       data-row-key={`session:${node.id}`}
+      style={nestedDepth !== undefined && nestedDepth > 0
+        ? { '--dsh-session-nest-indent': `${nestedDepth * 16}px` } as CSSProperties
+        : undefined}
       className={clsx(
         css.sessionRow, selected && css.selected, menuOpen && css.menuOpen,
         row.archived && css.archived,
@@ -627,6 +655,7 @@ export function SessionNodeItem({
           ? <SessionStatusDots statuses={statuses} />
           : renderSlot('sidebar.session.row.leading', { sessionId: node.id }))}
       </span>
+      {!row.blank && renderIdentitySlot(renderSlot, node.id)}
       <MarqueeText
         ref={titleRef}
         className={css.title}
@@ -675,6 +704,27 @@ export function SessionNodeItem({
             {renderSlot('sidebar.workspaces.session.row.action', { sessionId: node.id, displayTitle: row.title })}
           </span>
         </span>
+      )}
+      {nestedChildrenCount !== undefined && nestedChildrenCount > 0 && onToggleNestedChildren !== undefined && (
+        <button
+          type="button"
+          className={clsx(css.nestedToggle, hasActiveHiddenChild && css.nestedToggleActive)}
+          aria-expanded={nestedExpanded === true}
+          aria-label={nestedExpanded === true
+            ? t('sessionChildren.collapse', { n: nestedChildrenCount })
+            : t('sessionChildren.expand', { n: nestedChildrenCount })}
+          data-session-children-toggle={node.id}
+          onClick={(e) => {
+            e.stopPropagation()
+            onToggleNestedChildren()
+          }}
+        >
+          <IconTriangleRightFillRegular
+            size={9}
+            className={clsx(css.arrow, nestedExpanded && css.arrowOpen)}
+          />
+          <span className={css.nestedCount}>{nestedChildrenCount}</span>
+        </button>
       )}
     </div>
   )

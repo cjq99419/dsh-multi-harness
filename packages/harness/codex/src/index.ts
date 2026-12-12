@@ -31,6 +31,7 @@ import type {
   HarnessDriver,
   HarnessDriverConfig,
   HarnessEvent,
+  HarnessMcpServerConfig,
   HarnessModel,
   HarnessModelCatalog,
   HarnessModelSelection,
@@ -44,7 +45,7 @@ import type {
   HarnessTurnInput,
   HarnessUsageEvent,
 } from '@deepseek-ai/dsh-harness-interface'
-import { HARNESS_PROTOCOL_VERSION, fallbackHarnessTitle } from '@deepseek-ai/dsh-harness-interface'
+import { HARNESS_PROTOCOL_VERSION, fallbackHarnessTitle, mergeHarnessEnv } from '@deepseek-ai/dsh-harness-interface'
 
 const DEFAULT_MODEL = 'default'
 const MODEL_CACHE_MS = 60_000
@@ -175,7 +176,7 @@ function buildFallbackCodexModels(overrideDefault?: string): readonly HarnessMod
       id: configured,
       name: configured,
       description: overrideDefault?.trim()
-        ? 'Configured in DSH Multi Harness settings'
+        ? 'Configured in DSH Mesh settings'
         : 'Configured in ~/.codex/config.toml',
     })
   }
@@ -280,6 +281,25 @@ function codexEnv(isJsWrapper: boolean, config: HarnessDriverConfig = {}): Recor
   return isJsWrapper ? { ...env, ELECTRON_RUN_AS_NODE: '1' } : env
 }
 
+function mcpServerConfigArgs(mcpServers?: Readonly<Record<string, HarnessMcpServerConfig>>): string[] {
+  if (mcpServers === undefined) return []
+  const args: string[] = []
+  for (const [name, cfg] of Object.entries(mcpServers)) {
+    if (!/^[a-zA-Z0-9_-]+$/u.test(name)) continue
+    args.push('-c', `mcp_servers.${name}.command=${JSON.stringify(cfg.command)}`)
+    if (cfg.args !== undefined && cfg.args.length > 0) {
+      args.push('-c', `mcp_servers.${name}.args=[${cfg.args.map(a => JSON.stringify(a)).join(',')}]`)
+    }
+    if (cfg.env !== undefined) {
+      for (const [envKey, envVal] of Object.entries(cfg.env)) {
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(envKey)) continue
+        args.push('-c', `mcp_servers.${name}.env.${envKey}=${JSON.stringify(envVal)}`)
+      }
+    }
+  }
+  return args
+}
+
 function eventOf<T extends HarnessEvent['type']>(
   type: T,
   data: Omit<Extract<HarnessEvent, { type: T }>, 'type' | 'protocolVersion' | 'time'>,
@@ -380,6 +400,17 @@ function summarizeFileChanges(changes: unknown): string {
 function formatToolOutput(value: unknown): string {
   if (typeof value === 'string') return value === '' ? '(no output)' : value
   if (value === undefined || value === null) return '(no output)'
+  const record = asRecord(value)
+  if (record !== undefined && Array.isArray(record['content'])) {
+    const textParts: string[] = []
+    for (const block of record['content']) {
+      const b = asRecord(block)
+      if (b !== undefined && typeof b['text'] === 'string') {
+        textParts.push(b['text'])
+      }
+    }
+    if (textParts.length > 0) return textParts.join('\n')
+  }
   try {
     return JSON.stringify(value)
   } catch (error: unknown) {
@@ -436,7 +467,7 @@ function parseModelsFromResponse(result: unknown, overrideDefault?: string): Har
   if (discovered.length === 0) return undefined
   const override = overrideDefault?.trim()
   if (override !== undefined && override !== '' && !discovered.some(m => m.id === override)) {
-    discovered.push({ id: override, name: override, description: 'Configured in DSH Multi Harness settings' })
+    discovered.push({ id: override, name: override, description: 'Configured in DSH Mesh settings' })
   }
   const configured = override || configuredCodexModel()
   const resolvedDefault = configured ?? defaultEntry?.id ?? discovered[0]?.id
@@ -507,11 +538,17 @@ class AppServerClient {
   private onServerRequest: ((request: JsonRpcServerRequest) => void) | undefined
   private onExit: ((code: number | null, signal: NodeJS.Signals | null, stderr: string) => void) | undefined
 
-  constructor(executable: string, cwd: string, config: HarnessDriverConfig = {}) {
-    const invocation = codexSpawn(executable, ['app-server', '--listen', 'stdio://'])
+  constructor(
+    executable: string,
+    cwd: string,
+    config: HarnessDriverConfig = {},
+    sessionEnv?: Readonly<Record<string, string>>,
+    mcpServers?: Readonly<Record<string, HarnessMcpServerConfig>>,
+  ) {
+    const invocation = codexSpawn(executable, [...mcpServerConfigArgs(mcpServers), 'app-server', '--listen', 'stdio://'])
     this.child = spawn(invocation.command, invocation.argv, {
       cwd,
-      env: codexEnv(isJsExecutable(executable), config),
+      env: mergeHarnessEnv(codexEnv(isJsExecutable(executable), config), sessionEnv),
       stdio: ['pipe', 'pipe', 'pipe'],
     })
 
@@ -665,7 +702,7 @@ class AppServerClient {
     await this.request(
       'initialize',
       {
-        clientInfo: { name: 'dsh-harness-codex', title: 'DSH Multi Harness', version: '0.2.3' },
+        clientInfo: { name: 'dsh-harness-codex', title: 'DSH Mesh', version: '0.2.3' },
         capabilities: null,
       },
       signal,
@@ -742,6 +779,10 @@ class CodexSession implements HarnessSession {
   private readonly pendingApprovals = new Map<string, PendingApproval>()
   private readonly resolveExecutable: () => string | undefined
   private readonly resolveConfig: () => HarnessDriverConfig
+  private readonly sessionEnv: Readonly<Record<string, string>> | undefined
+  private readonly mcpServers: Readonly<Record<string, HarnessMcpServerConfig>> | undefined
+  private readonly instructionsAppend: string | undefined
+  private prependInstructionsPending = false
 
   constructor(
     sessionId: string,
@@ -749,12 +790,18 @@ class CodexSession implements HarnessSession {
     resolveExecutable: () => string | undefined,
     resolveConfig: () => HarnessDriverConfig,
     started: boolean,
+    sessionEnv?: Readonly<Record<string, string>>,
+    instructionsAppend?: string,
+    mcpServers?: Readonly<Record<string, HarnessMcpServerConfig>>,
   ) {
     this.sessionId = sessionId
     this.current = state
     this.resolveExecutable = resolveExecutable
     this.resolveConfig = resolveConfig
     this.started = started
+    this.sessionEnv = sessionEnv
+    this.mcpServers = mcpServers
+    this.instructionsAppend = instructionsAppend?.trim() || undefined
   }
 
   get state(): HarnessSessionState { return this.current }
@@ -895,7 +942,13 @@ class CodexSession implements HarnessSession {
     const executable = this.resolveExecutable()
     if (executable === undefined) throw new Error('codex executable not found')
     this.threadOpen = false
-    const client = new AppServerClient(executable, this.current.cwd, this.resolveConfig())
+    const client = new AppServerClient(
+      executable,
+      this.current.cwd,
+      this.resolveConfig(),
+      this.sessionEnv,
+      this.mcpServers,
+    )
     client.setHandlers({
       onNotification: (notification) => { this.handleNotification(notification) },
       onServerRequest: (request) => { this.handleServerRequest(client, request) },
@@ -938,13 +991,28 @@ class CodexSession implements HarnessSession {
     const model = modelArg(this.current.model, this.resolveConfig().defaultModel)
 
     if (this.started && existingId !== undefined) {
-      const resumed = asRecord(await server.request('thread/resume', {
+      const baseResumeParams = {
         threadId: existingId,
         cwd: this.current.cwd,
         approvalPolicy: perm.approvalPolicy,
         sandbox: perm.sandbox,
         ...(model === undefined ? {} : { model }),
-      }, signal))
+      }
+      let resumed: Record<string, unknown> | undefined
+      if (this.instructionsAppend !== undefined) {
+        try {
+          resumed = asRecord(await server.request('thread/resume', {
+            ...baseResumeParams,
+            developerInstructions: this.instructionsAppend,
+          }, signal))
+        } catch (error: unknown) {
+          if (signal.aborted) throw error
+          // Fall back if an older codex app-server binary rejects developerInstructions.
+          resumed = asRecord(await server.request('thread/resume', baseResumeParams, signal))
+        }
+      } else {
+        resumed = asRecord(await server.request('thread/resume', baseResumeParams, signal))
+      }
       const threadId = readString(asRecord(resumed?.['thread']), 'id') ?? existingId
       if (threadId !== this.current.driverSessionId) {
         this.current = { ...this.current, driverSessionId: threadId }
@@ -954,12 +1022,28 @@ class CodexSession implements HarnessSession {
       return threadId
     }
 
-    const created = asRecord(await server.request('thread/start', {
+    const baseStartParams = {
       cwd: this.current.cwd,
       approvalPolicy: perm.approvalPolicy,
       sandbox: perm.sandbox,
       ...(model === undefined ? {} : { model }),
-    }, signal))
+    }
+    let created: Record<string, unknown> | undefined
+    if (this.instructionsAppend !== undefined) {
+      try {
+        created = asRecord(await server.request('thread/start', {
+          ...baseStartParams,
+          developerInstructions: this.instructionsAppend,
+        }, signal))
+      } catch (error: unknown) {
+        if (signal.aborted) throw error
+        // Fall back to a one-time prompt prefix on the first turn if developerInstructions is unsupported.
+        this.prependInstructionsPending = true
+        created = asRecord(await server.request('thread/start', baseStartParams, signal))
+      }
+    } else {
+      created = asRecord(await server.request('thread/start', baseStartParams, signal))
+    }
     const threadId = readString(asRecord(created?.['thread']), 'id')
     if (threadId === undefined) {
       throw new Error('codex app-server thread/start did not return a thread id')
@@ -988,9 +1072,17 @@ class CodexSession implements HarnessSession {
     const model = modelArg(this.current.model, this.resolveConfig().defaultModel)
     const effort = this.current.model?.reasoningEffort
 
+    let promptText = input.text
+    if (this.prependInstructionsPending && this.instructionsAppend !== undefined) {
+      this.prependInstructionsPending = false
+      promptText = promptText === ''
+        ? this.instructionsAppend
+        : `${this.instructionsAppend}\n\n${promptText}`
+    }
+
     const started = asRecord(await server.request('turn/start', {
       threadId,
-      input: buildTurnInputs(input.text, input.attachments),
+      input: buildTurnInputs(promptText, input.attachments),
       cwd: this.current.cwd,
       approvalPolicy: perm.approvalPolicy,
       sandboxPolicy: perm.sandboxPolicy,
@@ -1737,6 +1829,9 @@ export class CodexDriver implements HarnessDriver {
       () => this.currentExecutable(),
       () => this.config,
       false,
+      input.env,
+      input.instructionsAppend,
+      input.mcpServers,
     ))
   }
 
@@ -1752,6 +1847,9 @@ export class CodexDriver implements HarnessDriver {
       () => this.currentExecutable(),
       () => this.config,
       true,
+      input.env,
+      input.instructionsAppend,
+      input.mcpServers,
     ))
   }
 }

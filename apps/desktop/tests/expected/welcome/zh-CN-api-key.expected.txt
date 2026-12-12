@@ -1,5 +1,5 @@
-DSH Multi Harness
-DSH Multi Harness
+DSH Mesh
+DSH Mesh
 添加一个 API Key 开始使用
 配置 DeepSeek 官方模型，即可开始使用
 输入 API 密钥 [password]

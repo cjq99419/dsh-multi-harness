@@ -492,6 +492,7 @@
     { "path": "./packages/harness/codex" },
     { "path": "./packages/harness/antigravity" },
     { "path": "./packages/harness/runtime/tsconfig.host.json" },
+    { "path": "./packages/harness/mesh/tsconfig.host.json" },
     { "path": "./packages/core/agent-default-model" },
     { "path": "./packages/interaction/commands" },
     { "path": "./packages/goal/goal" },

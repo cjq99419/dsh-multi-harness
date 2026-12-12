@@ -34,7 +34,7 @@ export const ja = {
   'collapse': '折りたたむ',
   'expand': '展開',
   'back': '戻る',
-  'brand.localBuild': 'DSH Multi Harness',
+  'brand.localBuild': 'DSH Mesh',
   'workspace.defaultName': 'デフォルトワークスペース',
   'unknown': '不明',
   'none': 'なし',

@@ -25,6 +25,7 @@ import type { SessionHandle } from '@deepseek-ai/dsh-session-persistence'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import { DriverAgent } from './driver-agent.ts'
 import type { HarnessSessionStore } from './store.ts'
+import type { SessionLaunchContext } from './types.ts'
 
 const INACTIVE_STATES: ReadonlySet<FiberState> = new Set([
   FiberState.UNLOADING,
@@ -95,6 +96,7 @@ export class DriverAgentFactory implements AgentFactory {
   private accepting = true
   private readonly teardownAbort = new AbortController()
   private readonly liveAgents = new Set<() => Promise<void>>()
+  private readonly liveDriverAgents = new Map<SessionId, DriverAgent>()
   private readonly pendingCreations = new Set<Promise<void>>()
 
   constructor(
@@ -103,6 +105,11 @@ export class DriverAgentFactory implements AgentFactory {
     private readonly store: HarnessSessionStore,
     private readonly modelProjection: ProjectionHandle<ModelSelectionProjectionState>,
     private readonly inboxProjection: ProjectionHandle<InboxState>,
+    private readonly resolveLaunchContext?: (
+      sessionId: SessionId,
+      harness: string,
+      cwd: string,
+    ) => SessionLaunchContext | undefined,
   ) {}
 
   private isActive(): boolean {
@@ -140,6 +147,16 @@ export class DriverAgentFactory implements AgentFactory {
   ownsSession(sessionId: SessionId): boolean {
     const binding = this.store.get(sessionId)
     return binding?.harness === this.driver.id
+  }
+
+  /**
+   * Release the underlying external driver process of an idle live Session without disposing its DSH Agent.
+   * @param sessionId - Session whose idle driver subprocess should be closed.
+   */
+  async closeDriverSession(sessionId: SessionId): Promise<void> {
+    const agent = this.liveDriverAgents.get(sessionId)
+    if (agent === undefined || agent.status !== 'idle') return
+    await agent.releaseDriver()
   }
 
   async createAgent(ownerCtx: Context, options: CreateAgentOptions): Promise<AgentHandle> {
@@ -349,6 +366,9 @@ export class DriverAgentFactory implements AgentFactory {
         failures.push(error)
       }
       try {
+        if (this.liveDriverAgents.get(id) === machine) {
+          this.liveDriverAgents.delete(id)
+        }
         detachAgent?.()
         detachSession?.()
       } finally {
@@ -393,7 +413,11 @@ export class DriverAgentFactory implements AgentFactory {
           lastTurn,
           initialDriverSessionId,
           abort.signal,
+          this.resolveLaunchContext === undefined
+            ? undefined
+            : cwd => this.resolveLaunchContext?.(id, this.driver.id, cwd),
         )
+        this.liveDriverAgents.set(id, created)
         machineReady.resolve()
         if (!INACTIVE_STATES.has(hostCtx.fiber.state)) {
           unfollowScope = hostCtx.effect(function* () {

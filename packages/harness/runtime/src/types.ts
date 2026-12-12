@@ -4,6 +4,7 @@
  * @module @deepseek-ai/dsh-harness-runtime/types
  */
 
+import type { HarnessMcpServerConfig } from '@deepseek-ai/dsh-harness-interface'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 
@@ -120,6 +121,23 @@ export interface HarnessConfigView {
   /** Additional user-configured environment variables passed to the harness CLI. */
   readonly extraEnv?: Readonly<Record<string, string>>
 }
+
+/** Per-session environment and instruction additions supplied by Host extension plugins. */
+export interface SessionLaunchContext {
+  /** Additional environment variables merged into driver child processes. */
+  readonly env?: Readonly<Record<string, string>>
+  /** Optional stdio MCP servers injected into the harness session. */
+  readonly mcpServers?: Readonly<Record<string, HarnessMcpServerConfig>>
+  /** Short session-scoped system instructions appended to the driver prompt. */
+  readonly instructionsAppend?: string
+}
+
+/** Callback supplying per-session launch context for external harness sessions. */
+export type SessionLaunchContextProvider = (info: {
+  readonly sessionId: SessionId
+  readonly harness: string
+  readonly cwd: string
+}) => SessionLaunchContext | undefined
 
 /** Partial configuration update submitted from Settings or the setup wizard. */
 export interface HarnessConfigUpdate {

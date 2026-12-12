@@ -36,7 +36,7 @@ import type {
   HarnessTurnInput,
   HarnessUsageEvent,
 } from '@deepseek-ai/dsh-harness-interface'
-import { HARNESS_PROTOCOL_VERSION, fallbackHarnessTitle } from '@deepseek-ai/dsh-harness-interface'
+import { HARNESS_PROTOCOL_VERSION, fallbackHarnessTitle, mergeHarnessEnv } from '@deepseek-ai/dsh-harness-interface'
 
 const AGY_DIRS = [join(homedir(), '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin']
 const DEFAULT_MODEL = 'default'
@@ -301,6 +301,9 @@ class AntigravitySession implements HarnessSession {
   private abort: AbortController | undefined
   private readonly resolveExecutable: () => string | undefined
   private readonly resolveConfig: () => HarnessDriverConfig
+  private readonly sessionEnv: Readonly<Record<string, string>> | undefined
+  private readonly instructionsAppend: string | undefined
+  private instructionsApplied: boolean
 
   constructor(
     sessionId: string,
@@ -308,12 +311,17 @@ class AntigravitySession implements HarnessSession {
     resolveExecutable: () => string | undefined,
     resolveConfig: () => HarnessDriverConfig,
     started: boolean,
+    sessionEnv?: Readonly<Record<string, string>>,
+    instructionsAppend?: string,
   ) {
     this.sessionId = sessionId
     this.current = state
     this.resolveExecutable = resolveExecutable
     this.resolveConfig = resolveConfig
     this.started = started
+    this.sessionEnv = sessionEnv
+    this.instructionsAppend = instructionsAppend?.trim() || undefined
+    this.instructionsApplied = started
   }
 
   get state(): HarnessSessionState {
@@ -382,7 +390,14 @@ class AntigravitySession implements HarnessSession {
     const rawModel = this.current.model?.model
     const model = rawModel === undefined || rawModel === '' || rawModel === DEFAULT_MODEL ? configuredDefault : rawModel
     const permission = this.current.permissionMode ?? 'accept-edits'
-    const prepared = prepareAgyAttachments(prompt, attachments, this.current.cwd)
+    let promptText = prompt
+    if (!this.instructionsApplied && this.instructionsAppend !== undefined) {
+      this.instructionsApplied = true
+      promptText = promptText === ''
+        ? this.instructionsAppend
+        : `${this.instructionsAppend}\n\n${promptText}`
+    }
+    const prepared = prepareAgyAttachments(promptText, attachments, this.current.cwd)
     const addDirArgs = prepared.extraDirs.flatMap(dir => ['--add-dir', dir])
     const args: string[] = [
       '--output-format', 'stream-json',
@@ -394,7 +409,7 @@ class AntigravitySession implements HarnessSession {
     ]
     const child = spawn(executable, args, {
       cwd: this.current.cwd,
-      env: agyEnv(config),
+      env: mergeHarnessEnv(agyEnv(config), this.sessionEnv),
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     let stderr = ''
@@ -598,6 +613,8 @@ export class AntigravityDriver implements HarnessDriver {
       () => this.currentExecutable(),
       () => this.config,
       false,
+      input.env,
+      input.instructionsAppend,
     )
   }
 
@@ -613,6 +630,8 @@ export class AntigravityDriver implements HarnessDriver {
       () => this.currentExecutable(),
       () => this.config,
       input.state.driverSessionId !== undefined,
+      input.env,
+      input.instructionsAppend,
     )
   }
 

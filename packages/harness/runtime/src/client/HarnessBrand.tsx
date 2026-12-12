@@ -1,5 +1,5 @@
 /**
- * Clean sidebar and hero brand marks and title for DSH Multi Harness
+ * Clean sidebar and hero brand marks and title for DSH Mesh
  * (without the local-build version pill or upstream DeepSeek whale silhouette).
  *
  * @module @deepseek-ai/dsh-harness-runtime/client/HarnessBrand

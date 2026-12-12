@@ -44,6 +44,7 @@ function makeFakeDriver(options: {
   displayName?: string
   diagnose?: () => Promise<HarnessDiagnostics>
   configure?: (config: HarnessDriverConfig) => void
+  models?: (signal?: AbortSignal) => Promise<HarnessModelCatalog>
   eventsPerTurn: (input: HarnessTurnInput, session: FakeSession) => AsyncIterable<HarnessEvent>
 }): {
   driver: HarnessDriver
@@ -92,10 +93,14 @@ function makeFakeDriver(options: {
       mcp: false,
       subagents: false,
     },
-    models: async (): Promise<HarnessModelCatalog> => ({
-      models: [{ id: 'fake-model-1', name: 'Fake Model 1', default: true }],
-      default: { model: 'fake-model-1' },
-    }),
+    models: async (signal): Promise<HarnessModelCatalog> => (
+      options.models !== undefined
+        ? options.models(signal)
+        : {
+          models: [{ id: 'fake-model-1', name: 'Fake Model 1', default: true }],
+          default: { model: 'fake-model-1' },
+        }
+    ),
     create: async (input) => {
       created.push(input)
       return makeSession({
@@ -592,5 +597,293 @@ describe('DriverAgentFactory and DriverAgent (independent of AgentLoop and LlmRu
 
     await handle.dispose()
     await factory.dispose()
+  })
+
+  it('injects per-session launch context and releases idle driver sessions for transparent cold resume', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(AgentRegistry)
+    ctx.provide('typert', {
+      register: () => () => {},
+      registerMethod: () => () => {},
+      registerService: () => () => {},
+    } as never)
+
+    let closeCalls = 0
+    const created: HarnessSessionCreate[] = []
+    const resumed: HarnessSessionResume[] = []
+    const makeSession = (state: HarnessSessionState): FakeSession => ({
+      sessionId: state.driverSessionId ?? 'native-ctx-1',
+      state,
+      async *send(input) {
+        yield {
+          type: 'turn/ended',
+          protocolVersion: HARNESS_PROTOCOL_VERSION,
+          time: Date.now(),
+          turnId: input.turnId,
+          reason: 'completed',
+        }
+      },
+      approve: async () => {},
+      selectModel: async () => {},
+      setPermissionMode: async () => {},
+      interrupt: async () => {},
+      close: async () => { closeCalls += 1 },
+    })
+
+    const driver: HarnessDriver = {
+      id: 'fake-ctx',
+      displayName: 'Fake Ctx',
+      capabilities: {
+        prompt: true,
+        tools: true,
+        approvals: false,
+        permissions: true,
+        models: true,
+        commands: false,
+        skills: false,
+        title: false,
+        reasoning: false,
+        usage: false,
+        resume: true,
+        partialMessages: false,
+        mcp: false,
+        subagents: false,
+      },
+      models: async () => ({
+        models: [{ id: 'm1', name: 'M1', default: true }],
+        default: { model: 'm1' },
+      }),
+      create: async (input) => {
+        created.push(input)
+        return makeSession({ driverSessionId: 'native-ctx-1', cwd: input.cwd })
+      },
+      resume: async (input) => {
+        resumed.push(input)
+        return makeSession(input.state)
+      },
+    }
+
+    await ctx.plugin(HarnessRuntimeService, [driver])
+
+    let tokenCounter = 0
+    const unregister = ctx.harnessRuntime.registerSessionContextProvider(({ sessionId }) => ({
+      env: {
+        PATH: '/tmp/mesh-bin',
+        DSH_SESSION_ID: sessionId,
+        DSH_MESH_TOKEN: `tok-${String(++tokenCounter)}`,
+      },
+      mcpServers: {
+        dshm: {
+          command: '/usr/local/bin/node',
+          args: ['/tmp/mesh-cli.js', 'mcp'],
+          env: { DSH_SESSION_ID: sessionId, DSH_MESH_TOKEN: `tok-${String(tokenCounter)}` },
+          autoApprove: true,
+        },
+      },
+      instructionsAppend: '[Mesh] Use dshm guide when delegating.',
+    }))
+
+    const sessionId = brandString<SessionId>('session-ctx-1')
+    const handle = await ctx.agents.create({
+      sessionId,
+      factory: 'fake-ctx',
+      meta: { cwd: process.cwd() },
+    })
+
+    handle.agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'First turn' }],
+      source: { kind: 'user' },
+    }))
+    await handle.agent.whenIdle()
+
+    expect(created).toHaveLength(1)
+    expect(created[0]?.env).toEqual({
+      PATH: '/tmp/mesh-bin',
+      DSH_SESSION_ID: sessionId,
+      DSH_MESH_TOKEN: 'tok-1',
+    })
+    expect(created[0]?.mcpServers).toEqual({
+      dshm: {
+        command: '/usr/local/bin/node',
+        args: ['/tmp/mesh-cli.js', 'mcp'],
+        env: { DSH_SESSION_ID: sessionId, DSH_MESH_TOKEN: 'tok-1' },
+        autoApprove: true,
+      },
+    })
+    expect(created[0]?.instructionsAppend).toBe('[Mesh] Use dshm guide when delegating.')
+
+    await ctx.harnessRuntime.closeDriverSession(sessionId)
+    expect(closeCalls).toBe(1)
+
+    handle.agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'Second turn after dormant release' }],
+      source: { kind: 'user' },
+    }))
+    await handle.agent.whenIdle()
+
+    expect(resumed).toHaveLength(1)
+    expect(resumed[0]?.env?.['DSH_MESH_TOKEN']).toBe('tok-2')
+    expect(resumed[0]?.mcpServers?.['dshm']?.env?.['DSH_MESH_TOKEN']).toBe('tok-2')
+
+    unregister()
+    await ctx.harnessRuntime.closeDriverSession(sessionId)
+    handle.agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'Third turn after unregister' }],
+      source: { kind: 'user' },
+    }))
+    await handle.agent.whenIdle()
+
+    expect(resumed).toHaveLength(2)
+    expect(resumed[1]?.env).toBeUndefined()
+    expect(resumed[1]?.mcpServers).toBeUndefined()
+    expect(resumed[1]?.instructionsAppend).toBeUndefined()
+
+    await handle.dispose()
+    await ctx.fiber.dispose()
+  })
+
+  it('listSessionHarnesses returns external session bindings and omits standard sessions', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(AgentRegistry)
+    ctx.provide('typert', {
+      register: () => () => {},
+      registerMethod: () => () => {},
+      registerService: () => () => {},
+    } as never)
+
+    const fake = makeFakeDriver({
+      eventsPerTurn: async function* (input) {
+        yield {
+          type: 'turn/ended',
+          protocolVersion: HARNESS_PROTOCOL_VERSION,
+          time: Date.now(),
+          turnId: input.turnId,
+          reason: 'completed',
+        }
+      },
+    })
+
+    await ctx.plugin(HarnessRuntimeService, [fake.driver])
+
+    const stdSession = ctx.sessions.create(brandString<SessionId>('session-std-list-1'))
+    const extId = brandString<SessionId>('session-ext-list-1')
+    const extHandle = await ctx.agents.create({
+      sessionId: extId,
+      factory: 'fake-harness',
+      meta: { cwd: process.cwd() },
+    })
+
+    const map = await ctx.harnessRuntime.listSessionHarnesses()
+    expect(map[extId]).toBe('fake-harness')
+    expect(map[stdSession.id]).toBeUndefined()
+
+    await extHandle.dispose()
+    await ctx.fiber.dispose()
+  })
+
+  it('listModels deduplicates concurrent model discovery probes via modelInflight', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(AgentRegistry)
+    ctx.provide('typert', {
+      register: () => () => {},
+      registerMethod: () => () => {},
+      registerService: () => () => {},
+    } as never)
+
+    let calls = 0
+    let release!: (catalog: HarnessModelCatalog) => void
+    const gate = new Promise<HarnessModelCatalog>((resolve) => {
+      release = resolve
+    })
+    const fake = makeFakeDriver({
+      models: async () => {
+        calls += 1
+        return gate
+      },
+      eventsPerTurn: async function* (input) {
+        yield {
+          type: 'turn/ended',
+          protocolVersion: HARNESS_PROTOCOL_VERSION,
+          time: Date.now(),
+          turnId: input.turnId,
+          reason: 'completed',
+        }
+      },
+    })
+
+    await ctx.plugin(HarnessRuntimeService, [fake.driver])
+
+    const pending = Promise.all([
+      ctx.harnessRuntime.listModels('fake-harness'),
+      ctx.harnessRuntime.listModels('fake-harness'),
+    ])
+    expect(calls).toBe(1)
+
+    release({
+      models: [{ id: 'm-fast', name: 'Fast Model', default: true }],
+      default: { model: 'm-fast' },
+    })
+    const [first, second] = await pending
+    expect(first.models.map(m => m.id)).toEqual(['m-fast'])
+    expect(second.models.map(m => m.id)).toEqual(['m-fast'])
+
+    const cached = await ctx.harnessRuntime.listModels('fake-harness')
+    expect(cached.defaultModel).toBe('m-fast')
+    expect(calls).toBe(1)
+
+    await ctx.fiber.dispose()
+  })
+
+  it('switchBlankSession returns without waiting for slow model discovery', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(AgentRegistry)
+    ctx.provide('typert', {
+      register: () => () => {},
+      registerMethod: () => () => {},
+      registerService: () => () => {},
+    } as never)
+
+    let release!: (catalog: HarnessModelCatalog) => void
+    let modelsSettled = false
+    const fake = makeFakeDriver({
+      models: () => new Promise<HarnessModelCatalog>((resolve) => {
+        release = (catalog) => {
+          modelsSettled = true
+          resolve(catalog)
+        }
+      }),
+      eventsPerTurn: async function* (input) {
+        yield {
+          type: 'turn/ended',
+          protocolVersion: HARNESS_PROTOCOL_VERSION,
+          time: Date.now(),
+          turnId: input.turnId,
+          reason: 'completed',
+        }
+      },
+    })
+
+    await ctx.plugin(HarnessRuntimeService, [fake.driver])
+
+    const switched = await ctx.harnessRuntime.switchBlankSession({
+      harness: 'fake-harness',
+      cwd: process.cwd(),
+    })
+    expect(switched.harness).toBe('fake-harness')
+    expect(modelsSettled).toBe(false)
+
+    release({
+      models: [{ id: 'm-late', name: 'Late Model', default: true }],
+      default: { model: 'm-late' },
+    })
+    await ctx.fiber.dispose()
   })
 })

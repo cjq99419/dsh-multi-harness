@@ -84,6 +84,23 @@ export class HarnessSessionStore {
   }
 
   /**
+   * Return all known external SessionId-to-harness mappings from durable storage and cache.
+   * @returns Flat map from DSH SessionId to external harness factory id.
+   */
+  listAll(): Readonly<Record<string, string>> {
+    const out: Record<string, string> = {}
+    if (this.table !== undefined) {
+      for (const [id, binding] of this.table.entries()) {
+        out[id] = binding.harness
+      }
+    }
+    for (const [id, binding] of this.cache.entries()) {
+      out[id] = binding.harness
+    }
+    return out
+  }
+
+  /**
    * Persist an updated driver-native session/thread/conversation id for an existing binding.
    * @param sessionId - DSH Session identity.
    * @param harness - owning harness factory id.

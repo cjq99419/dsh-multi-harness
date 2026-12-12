@@ -1,4 +1,4 @@
-# DSH Multi Harness
+# DSH Mesh
 
 ```text
 DSH frontend (native right-sidebar panel / generic web page)
@@ -32,7 +32,7 @@ The standard driver expects an `acp` profile under the same DSH home:
 { "dsh": { "profile": { "bundles": ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-acp-app"] } } }
 ```
 
-The DSH Multi Harness app embeds the generic surface as a native right-sidebar tab and calls
+The DSH Mesh app embeds the generic surface as a native right-sidebar tab and calls
 the same HTTP/SSE API.
 
 ## Boundaries

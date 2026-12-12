@@ -37,6 +37,8 @@ export interface HarnessClientState {
   harnesses: readonly HarnessDescriptor[]
   stagedHarness: string
   sessionHarness: Readonly<Record<string, HarnessSessionInfo>>
+  sessionHarnessMap: Readonly<Record<string, string>>
+  sessionHarnessMapLoaded: boolean
   catalogs: Readonly<Record<string, HarnessCatalogEntry>>
   switching: boolean
   error: string | null
@@ -66,6 +68,7 @@ export class HarnessClientStore {
   private readonly catalogInflight = new Map<string, Promise<HarnessModelCatalogResult | undefined>>()
   private readonly promotedBlanks = new Set<string>()
   private harnessesInflight: Promise<void> | undefined
+  private sessionMapInflight: Promise<void> | undefined
   private disposed = false
 
   constructor(private readonly ctx: ClientContext) {
@@ -73,6 +76,8 @@ export class HarnessClientStore {
       harnesses: [{ id: 'standard', name: 'DSH (Standard)', supportsPresets: true }],
       stagedHarness: readStoredHarness(),
       sessionHarness: {},
+      sessionHarnessMap: {},
+      sessionHarnessMapLoaded: false,
       catalogs: {},
       switching: false,
       error: null,
@@ -110,6 +115,63 @@ export class HarnessClientStore {
     return op
   }
 
+  /**
+   * Batch-load all persisted external SessionId-to-harness mappings for sidebar icons.
+   * @returns Promise settling once the map is populated or if the RPC fails.
+   */
+  async loadAllSessionHarnesses(): Promise<void> {
+    if (this.disposed) return
+    if (this.sessionMapInflight !== undefined) return this.sessionMapInflight
+    const op = (async () => {
+      const res = await this.ctx.remote.harness.listSessionHarnesses()
+      if (this.disposed) return
+      if (!res.ok) {
+        this.store.update((draft) => {
+          draft.sessionHarnessMapLoaded = true
+        })
+        return
+      }
+      this.store.update((draft) => {
+        draft.sessionHarnessMap = { ...res.value, ...draft.sessionHarnessMap }
+        draft.sessionHarnessMapLoaded = true
+      })
+    })().finally(() => {
+      this.sessionMapInflight = undefined
+    })
+    this.sessionMapInflight = op
+    return op
+  }
+
+  /**
+   * Watch `ctx.sessions.list` additions after initial hydration so newly
+   * created or dispatched sessions resolve their harness icon right away.
+   * @returns Disposer stopping the session-list subscription.
+   */
+  watchNewSessions(): () => void {
+    const initial = this.ctx.sessions.list.getSnapshot()
+    let seeded = initial.phase === 'ready'
+    const known = new Set<SessionId>(initial.ids)
+    return this.ctx.sessions.list.subscribe(() => {
+      if (this.disposed) return
+      const snap = this.ctx.sessions.list.getSnapshot()
+      if (!seeded) {
+        if (snap.phase === 'ready') {
+          for (const id of snap.ids) known.add(id)
+          seeded = true
+        }
+        return
+      }
+      for (const id of snap.ids) {
+        if (known.has(id)) continue
+        known.add(id)
+        const state = this.store.getSnapshot()
+        if (state.sessionHarness[id] === undefined && state.sessionHarnessMap[id] === undefined) {
+          void this.ensureSessionHarness(id)
+        }
+      }
+    })
+  }
+
   /** Resolve and cache which harness owns `sessionId`. */
   async ensureSessionHarness(sessionId: SessionId): Promise<HarnessSessionInfo | undefined> {
     if (this.disposed) return undefined
@@ -123,6 +185,7 @@ export class HarnessClientStore {
       const info = res.value
       this.store.update((draft) => {
         draft.sessionHarness = { ...draft.sessionHarness, [sessionId]: info }
+        draft.sessionHarnessMap = { ...draft.sessionHarnessMap, [sessionId]: info.harness }
       })
       return info
     })().finally(() => {
@@ -208,8 +271,13 @@ export class HarnessClientStore {
     }
     if (currentSessionId === undefined) return
 
-    const currentInfo = await this.ensureSessionHarness(currentSessionId)
-    if (currentInfo?.harness === harness) return
+    const snapshot = this.store.getSnapshot()
+    const knownHarness = snapshot.sessionHarness[currentSessionId]?.harness
+      ?? snapshot.sessionHarnessMap[currentSessionId]
+      ?? (snapshot.sessionHarnessMapLoaded ? 'standard' : undefined)
+    const currentHarness = knownHarness
+      ?? (await this.ensureSessionHarness(currentSessionId))?.harness
+    if (currentHarness === harness) return
 
     this.store.update((draft) => {
       draft.switching = true
@@ -217,7 +285,7 @@ export class HarnessClientStore {
     })
     try {
       if (harness === 'standard') {
-        if (currentInfo !== undefined && currentInfo.harness !== 'standard') {
+        if (currentHarness !== undefined && currentHarness !== 'standard') {
           await this.ctx.remote.harness.detachBlankSession(currentSessionId, workspaceId)
         }
         this.ctx.uiWorkspace.startSession(workspaceId, { clearPreviousDraft: false })
@@ -246,6 +314,7 @@ export class HarnessClientStore {
             supportsPresets: false,
           },
         }
+        draft.sessionHarnessMap = { ...draft.sessionHarnessMap, [createdId]: harness }
       })
       this.ctx.uiWorkspace.openSession(createdId)
     } finally {

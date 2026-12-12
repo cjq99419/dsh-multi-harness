@@ -3,21 +3,21 @@
  * `conversation.session.header.actions`.
  *
  * - For external harness Sessions (`claude-code`, `codex`, `antigravity`),
- *   renders ONLY the external harness name so upstream `Standard mode` never
- *   appears beside it.
- * - For Standard Sessions, renders the localized DSH agent-preset name when
- *   one is recorded on the Session.
+ *   renders ONLY the external harness icon and name so upstream `Standard mode`
+ *   never appears beside it.
+ * - For Standard Sessions, renders `DSH (Standard)` with the DSH icon (plus the
+ *   localized DSH agent-preset name when a custom preset is active).
  *
  * @module @deepseek-ai/dsh-harness-runtime/client/HarnessHeaderBadge
  */
 
 import { useEffect, useState } from 'react'
 import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
-import { IconAgentPresetOutlineRegular, IconLayersOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { StandardPresetChoice } from './HarnessHeroControls.tsx'
+import { HarnessIcon } from './HarnessIcon.tsx'
 import type { HarnessClientState } from './store.ts'
 import css from './HarnessUi.module.css'
 
@@ -30,12 +30,17 @@ export interface HarnessHeaderBadgeInjected {
   loadStandardPresets: () => Promise<readonly StandardPresetChoice[]>
 }
 
+/** Props for {@link HarnessHeaderBadge} mounted on `conversation.session.header.actions`. */
 export type HarnessHeaderBadgeProps =
   PropsRuntime<'conversation.session.header.actions'>
   & PropsLocale<'harnessRuntime'>
   & InjectFace<HarnessHeaderBadgeInjected>
 
-/** Render the external harness name (or DSH preset label for Standard sessions) beside the session title. */
+/**
+ * Render the active harness icon and label (plus custom preset for Standard sessions) beside the session title.
+ * @param props - Session identity, reactive stores, and header slot helpers.
+ * @returns Harness badge element, or `null` while session harness metadata is loading.
+ */
 export function HarnessHeaderBadge({
   sessionId,
   useSessions,
@@ -70,18 +75,24 @@ export function HarnessHeaderBadge({
   if (info.harness !== 'standard') {
     return (
       <span className={css.badge} title={t('header.hint')} data-harness-header-badge={info.harness}>
-        <IconLayersOutlineRegular size={13} />
+        <HarnessIcon harness={info.harness} size={13} />
         {info.name}
       </span>
     )
   }
 
-  if (presetId === undefined) return null
-  const option = presets.find(entry => entry.id === presetId)
+  const hasCustomPreset = presetId !== undefined && presetId !== 'standard'
+  const option = hasCustomPreset ? presets.find(entry => entry.id === presetId) : undefined
+  const label = hasCustomPreset ? `${info.name} · ${option?.name ?? presetId}` : info.name
   return (
-    <span className={css.badge} title={option?.description ?? t('header.hint')} data-standard-header-preset={presetId}>
-      <IconAgentPresetOutlineRegular size={13} />
-      {option?.name ?? presetId}
+    <span
+      className={css.badge}
+      title={option?.description ?? t('header.hint')}
+      data-harness-header-badge="standard"
+      {...(presetId !== undefined ? { 'data-standard-header-preset': presetId } : {})}
+    >
+      <HarnessIcon harness="standard" size={13} />
+      {label}
     </span>
   )
 }

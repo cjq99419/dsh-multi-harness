@@ -13,7 +13,7 @@ import type {
 } from '@deepseek-ai/dsh-api-session-controller/client'
 // Type-only: pulls the `agentPreset` Session projection value into this program.
 import type {} from '@deepseek-ai/dsh-agent-preset-registry/types'
-import { createSnapshotStore, type ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
+import { createSnapshotStore, type ObservableSnapshot, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type {} from '@deepseek-ai/dsh-client-ui-session-status/client'
 import type { SubagentAddress } from '@deepseek-ai/dsh-subagent/client'
 import type {
@@ -36,6 +36,14 @@ interface MainSelection {
 export interface StartSessionOptions extends DraftInitializationOptions {
   /** Agent preset the Session runs; the Host default when omitted. */
   readonly agentPreset?: string
+}
+
+/** Parent-child nesting map supplied by an optional session-hierarchy extension. */
+export interface SessionHierarchySnapshot {
+  /** When false, all workspace sessions render as a flat list. */
+  readonly enabled: boolean
+  /** Map from child SessionId to its direct coordinator/parent SessionId. */
+  readonly parentByChild: Readonly<Record<string, SessionId>>
 }
 
 /** Workspace archive and directory operations consumed by Client UI domains. */
@@ -145,6 +153,12 @@ export interface UiWorkspace {
    * @returns idempotent disposer owned by the caller's Cordis fiber.
    */
   whenAccess(workspaceId: WorkspaceId, action: RemoteEndpoint, callback: () => AccessEffect): () => void
+  /**
+   * Register a reactive parent-child Session nesting source for the sidebar tree.
+   * @param source - Observable hierarchy snapshot toggled by the owning plugin.
+   * @returns Disposer restoring flat sidebar layout.
+   */
+  registerSessionHierarchy(source: ObservableSnapshot<SessionHierarchySnapshot>): () => void
 }
 
 declare module '@deepseek-ai/cordis' {
@@ -175,6 +189,13 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   private readonly selection = createSnapshotStore<MainSelection>(
     {}, { persist: { name: 'dsh.sessions.current' } },
   )
+  /** Reactive parent-child session hierarchy store exposed to WorkspaceBrowser. */
+  readonly hierarchyStore: SnapshotStore<SessionHierarchySnapshot> = createSnapshotStore<SessionHierarchySnapshot>({
+    enabled: false,
+    parentByChild: {},
+  })
+  private activeHierarchyUnsubscribe: (() => void) | undefined
+  private activeHierarchySource: ObservableSnapshot<SessionHierarchySnapshot> | undefined
   private mainReference: SessionReference | undefined
   private readonly recentViews: RecentSessionViews
   private restorationNavigation: AbortSignal | undefined
@@ -210,6 +231,9 @@ class UiWorkspaceService extends Service implements UiWorkspace {
         this.mainReference = undefined
         reference?.release()
         stopRecentViews()
+        this.activeHierarchyUnsubscribe?.()
+        this.activeHierarchyUnsubscribe = undefined
+        this.activeHierarchySource = undefined
       }
     }, 'ui-workspace: Workspace navigation policy')
   }
@@ -437,6 +461,29 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     return access.whenResourceAccess('workspace', workspaceId, action, callback)
   }
 
+  registerSessionHierarchy(source: ObservableSnapshot<SessionHierarchySnapshot>): () => void {
+    this.activeHierarchyUnsubscribe?.()
+    this.activeHierarchySource = source
+    const sync = (): void => {
+      if (this.activeHierarchySource === source) {
+        this.hierarchyStore.set(source.getSnapshot())
+      }
+    }
+    this.activeHierarchyUnsubscribe = source.subscribe(sync)
+    sync()
+    let active = true
+    return () => {
+      if (!active) return
+      active = false
+      if (this.activeHierarchySource === source) {
+        this.activeHierarchyUnsubscribe?.()
+        this.activeHierarchyUnsubscribe = undefined
+        this.activeHierarchySource = undefined
+        this.hierarchyStore.set({ enabled: false, parentByChild: {} })
+      }
+    }
+  }
+
   private watchNavigation(): () => void {
     let initial: 'waiting' | 'connecting' | 'done' = 'waiting'
     const reconcile = (): void => {
@@ -466,6 +513,9 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     reconcile()
     return () => {
       this.lifetime.abort()
+      this.activeHierarchyUnsubscribe?.()
+      this.activeHierarchyUnsubscribe = undefined
+      this.activeHierarchySource = undefined
       disposeSessions()
       disposeWorkspaces()
     }

@@ -382,7 +382,7 @@
     - id: ui-chat
       name: '@deepseek-ai/dsh-client-ui-chat'
 
-    # Disabled in DSH Multi Harness; harness-runtime registers the fork's own brand marks and title.
+    # Disabled in DSH Mesh; harness-runtime registers the fork's own brand marks and title.
     - id: ui-brand-official
       name: '@deepseek-ai/dsh-client-ui-brand-official'
       disabled: true
@@ -505,6 +505,10 @@
     # mounting separate AgentFactory implementations and browser UI controls.
     - id: harness-runtime
       name: '@deepseek-ai/dsh-harness-runtime'
+
+    # DSH Mesh cross-harness orchestration plugin and conversation status dock.
+    - id: harness-mesh
+      name: '@deepseek-ai/dsh-harness-mesh'
 
     # Region-local More menus: pin or unpin plugin launchers and start a
     # plugin draft.

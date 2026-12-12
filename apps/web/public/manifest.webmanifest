@@ -1,6 +1,6 @@
 {
-  "name": "DSH Multi Harness",
-  "short_name": "DSH Multi",
+  "name": "DSH Mesh",
+  "short_name": "DSH Mesh",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

@@ -1,6 +1,6 @@
-# DSH Multi Harness Architecture
+# DSH Mesh Architecture
 
-DSH Multi Harness extends upstream DeepSeek Harness (DSH) so multiple external agent harnesses (Claude Code, Codex, Antigravity, and any future `HarnessDriver`) run side by side with DSH's native Standard loop — while keeping the upstream DSH core virtually untouched.
+DSH Mesh extends upstream DeepSeek Harness (DSH) so multiple external agent harnesses (Claude Code, Codex, Antigravity, and any future `HarnessDriver`) run side by side with DSH's native Standard loop — while keeping the upstream DSH core virtually untouched.
 
 ## Design Invariant: Single Kernel Seam, Pure Plugin Runtime
 
@@ -42,3 +42,7 @@ Because external harnesses implement `AgentFactory` + `Agent` independently inst
 1. Implement `HarnessDriver` from `@deepseek-ai/dsh-harness-interface` in a new package under `packages/harness/<name>/`.
 2. Pass an instance into `HarnessRuntimeService` (or call `ctx.harnessRuntime.mountDriver(driver)` from your own Cordis plugin).
 3. It automatically gains an independent `DriverAgentFactory`, `DriverAgent`, durable `driverSessionId` cold resume across restarts, per-driver model discovery/selection, permission preset bridging, approval/question bridging, and UI controls.
+
+## Multi-Agent Industry Research & Mesh Roadmap
+
+For the 2025–2026 multi-agent engineering research summary and DSH Mesh's phased evolution roadmap (P1 Worktree convergence & contract verification gates, P2 cross-engine adversarial review & arena racing, P3 attention inbox & budget guardrails, P4 shared blackboard & A2A interoperability), see [MESH_ROADMAP.md](MESH_ROADMAP.md).

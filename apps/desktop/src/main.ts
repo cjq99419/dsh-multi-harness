@@ -89,6 +89,8 @@ let windowsLanguage: string | undefined = readDesktopLocaleCache(app.getPath('us
 let backendReady = false
 /** Error-level console output of the primary window, attached to crash reports. */
 const rendererConsole = new RendererConsoleTail()
+/** Upstream copyright and MIT license attribution displayed in About panels and dialogs. */
+const DESKTOP_ABOUT_COPYRIGHT = 'Based on DeepSeek Harness (Copyright © 2026 DeepSeek, MIT)'
 
 // Platform-conventional logs directory (macOS ~/Library/Logs/<name>, otherwise under userData);
 // set before ready so the first fatal report already resolves under it.
@@ -473,7 +475,7 @@ async function main(): Promise<void> {
   // chrome and its content never mix languages.
   const showAbout = async (): Promise<void> => {
     await ordinaryMessageBox({ type: 'info', title: locale.messages.aboutMenu, message: locale.messages.aboutProduct,
-      detail: formatDesktopMessage(locale.messages.aboutVersion, { version: app.getVersion() }),
+      detail: `${formatDesktopMessage(locale.messages.aboutVersion, { version: app.getVersion() })}\n${DESKTOP_ABOUT_COPYRIGHT}`,
       buttons: [locale.messages.updateAcknowledge], cancelId: 0 })
   }
   const commandManager = new DesktopCommandManager({
@@ -569,7 +571,7 @@ async function main(): Promise<void> {
             focusPrimaryWindow()
           }
           if (state.status === 'credential-stored' && attempt?.phase === 'succeeded' && welcomeWindow !== undefined) void enterWorkspace({ activate: false }).catch(() => undefined)
-          // DSH Multi Harness supports external agents (Claude Code, Codex, Antigravity)
+          // DSH Mesh supports external agents (Claude Code, Codex, Antigravity)
           // independently of DeepSeek account login, so DeepSeek sign-out never evicts
           // the user from the workspace back into a DeepSeek-only welcome window.
         }, () => {
@@ -1142,11 +1144,11 @@ async function main(): Promise<void> {
   const applicationIconPath = development ? join(app.getAppPath(), 'resources', 'icon-windows.png')
     : join(process.resourcesPath, 'icon.png')
   app.setAboutPanelOptions({
-    applicationName: 'DSH Multi Harness',
+    applicationName: 'DSH Mesh',
     applicationVersion: app.getVersion(),
     // The release has no separate build number; omit Electron's bundle version.
     version: '',
-    copyright: '',
+    copyright: DESKTOP_ABOUT_COPYRIGHT,
     iconPath: applicationIconPath,
   })
   // A custom application menu replaces Electron's default menu, so macOS needs
@@ -1450,7 +1452,7 @@ async function main(): Promise<void> {
     writeDesktopLocaleCache(app.getPath('userData'), locale.id)
     windowsLanguage = locale.id
     refreshApplicationMenu()
-    // DSH Multi Harness guides first-run setup inside the workspace for all agents
+    // DSH Mesh guides first-run setup inside the workspace for all agents
     // (Claude Code, Codex, Antigravity, and DSH Standard) instead of the DeepSeek-only native window.
     await enterWorkspace()
   }
@@ -1592,7 +1594,7 @@ async function main(): Promise<void> {
 // Fork identity: a distinct runtime name separates the single-instance lock and
 // userData from an installed DeepSeek Harness, and the default home keeps the
 // fork's profiles and sessions out of the official ~/.dsh.
-app.setName('DSH Multi Harness')
+app.setName('DSH Mesh')
 if (process.env.DSH_HOME === undefined || process.env.DSH_HOME === '') {
   process.env.DSH_HOME = join(app.getPath('home'), '.dsh-multi')
 }

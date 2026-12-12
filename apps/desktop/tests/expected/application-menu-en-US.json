@@ -1,6 +1,6 @@
 [
   {
-    "label": "About DSH Multi Harness",
+    "label": "About DSH Mesh",
     "role": "about"
   },
   {
@@ -32,7 +32,7 @@
   },
   {
     "role": "hide",
-    "label": "Hide DSH Multi Harness"
+    "label": "Hide DSH Mesh"
   },
   {
     "role": "hideOthers",
@@ -47,6 +47,6 @@
   },
   {
     "role": "quit",
-    "label": "Quit DSH Multi Harness"
+    "label": "Quit DSH Mesh"
   }
 ]

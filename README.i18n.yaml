@@ -3,53 +3,53 @@
 # After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write README.md
 /:
-  en: 248a46042c862b0e
-  zh: 248a46042c862b0e
-/dsh-multi-harness:
-  en: a00cd667270d6eb2
-  zh: 04aa753570d7b332
-/dsh-multi-harness/highlights:
+  en: 1aca4aa1db33b4e9
+  zh: 1aca4aa1db33b4e9
+/dsh-mesh:
+  en: 892fc1b3e7e87bbb
+  zh: 9bd7b83f6f095ad9
+/dsh-mesh/highlights:
   en: f7eaf8d0ac259240
   zh: d7c7ef3749a165b7
-/dsh-multi-harness/system-architecture:
-  en: 53590f597b681c18
-  zh: 696b22327dd292f1
-/dsh-multi-harness/turn-execution-and-cold-resume-sequence:
+/dsh-mesh/system-architecture:
+  en: 3ff0f03443511b83
+  zh: b046678815be5333
+/dsh-mesh/turn-execution-and-cold-resume-sequence:
   en: 70fd4ad65d5f95ab
   zh: 9b7deeeeb2c04f0f
-/dsh-multi-harness/ui-slot-composition-and-live-config-loop:
+/dsh-mesh/ui-slot-composition-and-live-config-loop:
   en: 0faaac611379f5a5
   zh: 04c58028abc91200
-/dsh-multi-harness/engine-capability-matrix:
+/dsh-mesh/engine-capability-matrix:
   en: 621264a7ee057c04
   zh: b1683a6d7cc70bf1
-/dsh-multi-harness/multi-harness-package-map:
+/dsh-mesh/multi-harness-package-map:
   en: 8f342b9be3f458f9
   zh: 1e062155df6c3ffb
-/dsh-multi-harness/status-and-safety:
-  en: 34eacb80ed25738c
-  zh: 30638383b8a93dc5
-/dsh-multi-harness/run:
+/dsh-mesh/status-and-safety:
+  en: 554963aa8664f62f
+  zh: e53aff02fcdd5957
+/dsh-mesh/run:
   en: ab008446de1041f5
   zh: a343c69e6f99284f
-/dsh-multi-harness/run/download-desktop-installer-recommended:
-  en: 4cae9145538caa2c
-  zh: 8576872e5b2b0798
-/dsh-multi-harness/run/run-from-source:
-  en: dc52d729bfd265b1
-  zh: c44d4d004e7ae744
-/dsh-multi-harness/upstream-community-and-support:
+/dsh-mesh/run/download-desktop-installer-recommended:
+  en: 2e57c3a6d79ccb34
+  zh: a14b9a8d9e8450fa
+/dsh-mesh/run/run-from-source:
+  en: d43ea92f4e92bc03
+  zh: f5510a0636ae51e1
+/dsh-mesh/upstream-community-and-support:
   en: bbe02ceb666c076c
   zh: 0bb048199aeddb41
-/dsh-multi-harness/contributing:
+/dsh-mesh/contributing:
   en: 8ecfb561a29ab8cf
   zh: 3d12958d11ac6336
-/dsh-multi-harness/development:
+/dsh-mesh/development:
   en: 3903ce96b71ab00b
   zh: b11a2a52b29e0b85
-/dsh-multi-harness/citation:
+/dsh-mesh/citation:
   en: f94ab9d2a30c4926
   zh: 5b16121ebebb5ff9
-/dsh-multi-harness/license:
+/dsh-mesh/license:
   en: d92c9d0d1f4ae5f4
   zh: fd2748aad96d5631

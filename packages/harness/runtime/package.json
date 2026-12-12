@@ -38,9 +38,6 @@
   },
   "dsh": {
     "client": {
-      "external": [
-        "@deepseek-ai/dsh-api-gateway/client"
-      ],
       "inject": [
         "@deepseek-ai/dsh-api-remotes",
         "@deepseek-ai/dsh-api-session-controller",
@@ -108,8 +105,7 @@
     "@deepseek-ai/dsh-user-approval": "workspace:*",
     "@deepseek-ai/dsh-user-questions": "workspace:*",
     "@deepseek-ai/dsh-workspace": "workspace:*",
-    "@types/react": "^19.2.14",
-    "react": "^19.2.4"
+    "react": "^18.2.0"
   },
   "files": [
     "lib/index.js",

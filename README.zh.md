@@ -1,12 +1,12 @@
 <div align="center">
 
-<img src="apps/desktop/resources/icon.svg" alt="DSH Multi Harness Logo" width="112" height="112" />
+<img src="apps/desktop/resources/icon.svg" alt="DSH Mesh Logo" width="112" height="112" />
 
-# DSH Multi Harness
+# DSH Mesh
 
-**一处驾驭多引擎 · One Workspace, Every Agent**
+**基于 DeepSeek Harness 构建的多引擎 Agent 工作台与调度网络。**
 
-[![Release](https://img.shields.io/github/v/release/cjq99419/dsh-multi-harness?include_prereleases&style=flat-square&color=7564FF&label=Release)](https://github.com/cjq99419/dsh-multi-harness/releases/latest) [![macOS arm64 DMG](https://img.shields.io/badge/macOS_Apple_Silicon-DMG_Installer-252050?style=flat-square&logo=apple&logoColor=white)](https://github.com/cjq99419/dsh-multi-harness/releases/latest) [![Engines](https://img.shields.io/badge/Agents-Claude_Code_%7C_Codex_%7C_Antigravity_%7C_DSH-6451EB?style=flat-square)](#engine-matrix) [![Architecture](https://img.shields.io/badge/Architecture-Cordis_%C2%B7_Single_Kernel_Seam-0ea5e9?style=flat-square)](#architecture) [![License](https://img.shields.io/badge/License-MIT-22c55e?style=flat-square)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/cjq99419/dsh-mesh?include_prereleases&style=flat-square&color=7564FF&label=Release)](https://github.com/cjq99419/dsh-mesh/releases/latest) [![macOS arm64 DMG](https://img.shields.io/badge/macOS_Apple_Silicon-DMG_Installer-252050?style=flat-square&logo=apple&logoColor=white)](https://github.com/cjq99419/dsh-mesh/releases/latest) [![Engines](https://img.shields.io/badge/Agents-Claude_Code_%7C_Codex_%7C_Antigravity_%7C_DSH-6451EB?style=flat-square)](#engine-matrix) [![Architecture](https://img.shields.io/badge/Architecture-Cordis_%C2%B7_Single_Kernel_Seam-0ea5e9?style=flat-square)](#architecture) [![License](https://img.shields.io/badge/License-MIT-22c55e?style=flat-square)](LICENSE)
 
 [核心亮点](#highlights) · [架构全景](#architecture) · [交互时序](#turn-lifecycle) · [引擎矩阵](#engine-matrix) · [快速开始](#run) · [包结构](#package-map)
 
@@ -14,7 +14,7 @@
 
 [English](README.md) | 中文
 
-DSH Multi Harness（`dsh-multi-harness`）是基于 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（`dsh`）的非官方社区分支，在保留 DSH 原生全插件 Chat UI、工作区与会话持久化底座的同时，以**单一内核扩展点 + 独立 Cordis 插件组**的方式原生接入 **Claude Code**、**Codex** 与 **Antigravity（`agy`）** 三大外部 Agent 引擎。多 Harness 架构细节与协议设计见 [MULTI_HARNESS.md](MULTI_HARNESS.md)。
+DSH Mesh（`dsh-mesh`）是基于 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（`dsh`）的非官方社区分支，在保留 DSH 原生全插件 Chat UI、工作区与会话持久化底座的同时，以**单一内核扩展点 + 独立 Cordis 插件组**的方式原生接入 **Claude Code**、**Codex** 与 **Antigravity（`agy`）** 三大外部 Agent 引擎。多 Harness 架构细节与协议设计见 [MULTI_HARNESS.md](MULTI_HARNESS.md)。
 
 与上游 DeepSeek Harness 一样，本项目构建于**一切皆插件**的架构之上，由 [Cordis](https://github.com/cordiverse/cordis) 驱动，其设计参见论文 [_A Programming Paradigm for Spatiotemporal Composability_](https://arxiv.org/abs/2608.25512)，上游文档见 [DeepSeek Harness Docs](https://deepseek-harness.github.io/deepseek-harness/)。
 
@@ -34,7 +34,7 @@ DSH Multi Harness（`dsh-multi-harness`）是基于 [DeepSeek Harness](https://g
 
 ## 🏗️ 架构全景
 
-DSH Multi Harness 的核心原则是**“极简内核 seam + 纯插件多引擎运行时”**：每个外部引擎都作为黑盒保留自身的 Agent Loop、工具链、Prompt 与上下文策略，仅通过统一的 `HarnessDriver` / `HarnessEvent` 协议接入 DSH 的会话内核与原生 UI。
+DSH Mesh 的核心原则是**“极简内核 seam + 纯插件多引擎运行时”**：每个外部引擎都作为黑盒保留自身的 Agent Loop、工具链、Prompt 与上下文策略，仅通过统一的 `HarnessDriver` / `HarnessEvent` 协议接入 DSH 的会话内核与原生 UI。
 
 ```mermaid
 flowchart TB
@@ -207,7 +207,7 @@ flowchart LR
 
 ## 🛡️ 项目状态与安全说明
 
-DSH Multi Harness 已可用于日常多引擎开发工作流，完整支持 **Claude Code**、**Codex**、**Antigravity** 与 **DSH (Standard)** 的实时流式输出、工具执行、权限模式切换、附件透传与跨重启会话冷恢复。由于上游 DeepSeek Harness 仍处于 `0.2.x` 预稳定版本，部分内部插件 API 可能随上游演进调整。
+DSH Mesh 已可用于日常多引擎开发工作流，完整支持 **Claude Code**、**Codex**、**Antigravity** 与 **DSH (Standard)** 的实时流式输出、工具执行、权限模式切换、附件透传与跨重启会话冷恢复。由于上游 DeepSeek Harness 仍处于 `0.2.x` 预稳定版本，部分内部插件 API 可能随上游演进调整。
 
 运行本项目前，请阅读[安全说明](SAFETY.zh.md)。
 
@@ -217,12 +217,12 @@ DSH Multi Harness 已可用于日常多引擎开发工作流，完整支持 **Cl
 
 ### 下载桌面端安装包（推荐）
 
-前往 [GitHub Releases](https://github.com/cjq99419/dsh-multi-harness/releases/latest) 直接下载最新版本的 macOS（Apple Silicon / `arm64`）`.dmg` 安装包（已内置完整 Node、pnpm、Web 与 Office 运行时以及解包后的 Codex 二进制，拖入 `Applications` 即可启动）。
+前往 [GitHub Releases](https://github.com/cjq99419/dsh-mesh/releases/latest) 直接下载最新版本的 macOS（Apple Silicon / `arm64`）`.dmg` 安装包（已内置完整 Node、pnpm、Web 与 Office 运行时以及解包后的 Codex 二进制，拖入 `Applications` 即可启动）。
 
 由于社区构建采用 ad-hoc 签名、未经 Apple 公证，从浏览器下载并拖入「应用程序」后，在终端执行一次以下命令解除 macOS Gatekeeper 隔离标记即可直接打开：
 
 ```sh
-xattr -dr com.apple.quarantine "/Applications/DSH Multi Harness.app"
+xattr -dr com.apple.quarantine "/Applications/DSH Mesh.app"
 ```
 
 桌面端默认将配置与会话存放在 `~/.dsh-multi`，与官方 `~/.dsh` 相互隔离；首次启动会自动弹出多 Agent 初始化向导，可按需只配置你想用的引擎。
@@ -243,8 +243,8 @@ xattr -dr com.apple.quarantine "/Applications/DSH Multi Harness.app"
 如需从仓库源码运行 Web UI：
 
 ```sh
-git clone https://github.com/cjq99419/dsh-multi-harness.git
-cd dsh-multi-harness
+git clone https://github.com/cjq99419/dsh-mesh.git
+cd dsh-mesh
 pnpm install
 pnpm run build
 pnpm dsh web
@@ -252,7 +252,7 @@ pnpm dsh web
 
 `pnpm run build` 会准备仓库产物。`pnpm dsh web` 会直接使用这些已构建产物，默认在 `http://127.0.0.1:3080` 启动 Web UI、在终端打印带签名的 `http://127.0.0.1:<port>/?token=...` 访问链接并在本机打开默认浏览器。传入 `--no-open` 可仅运行服务器而不自动打开浏览器，随后通过终端打印的 `?token=...` 链接访问（未鉴权直接访问 `/` 会返回 HTTP 401）。详见 [Web UI 指南](docs/user/guide/index.zh.md)。
 
-启动桌面开发模式或本地打包 macOS 安装包（`DSH Multi Harness`）：
+启动桌面开发模式或本地打包 macOS 安装包（`DSH Mesh`）：
 
 ```sh
 pnpm run dev:desktop

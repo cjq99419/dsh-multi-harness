@@ -114,6 +114,7 @@
     "@deepseek-ai/dsh-client-ui-secret-mask": "workspace:*",
     "@deepseek-ai/dsh-client-ui-session": "workspace:*",
     "@deepseek-ai/dsh-client-ui-session-status": "workspace:*",
+    "@deepseek-ai/dsh-harness-mesh": "workspace:*",
     "@deepseek-ai/dsh-harness-runtime": "workspace:*",
     "@deepseek-ai/dsh-client-ui-settings": "workspace:*",
     "@deepseek-ai/dsh-client-ui-settings-account": "workspace:*",

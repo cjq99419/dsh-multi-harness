@@ -51,12 +51,18 @@ describe('installer preparation preserves application dependencies', () => {
         metadata: { value: metadata },
       })
       const appInfo = new AppInfo(metadataPackager, undefined)
-      expect(appInfo.companyName).toBe('Hangzhou DeepSeek Artificial Intelligence Co., Ltd.')
-      expect(appInfo.copyright).toBe(`Copyright © ${new Date().getFullYear()} DSH Multi Harness`)
+      expect(appInfo.companyName).toBe('DSH Mesh Contributors')
+      expect(appInfo.copyright).toBe(`Copyright © ${new Date().getFullYear()} DSH Mesh Contributors. Based on DeepSeek Harness (Copyright © 2026 DeepSeek, MIT).`)
       if (platform === 'win32') {
-        expect(expandMacro(config.nsis.uninstallDisplayName, null, appInfo, {}, false)).toBe('DSH Multi Harness')
+        expect(expandMacro(config.nsis.uninstallDisplayName, null, appInfo, {}, false)).toBe('DSH Mesh')
         expect(config.nsis.installerLanguages).toEqual(readInstallerLocales().map(locale => locale.id))
       }
+      const rootLicense = config.extraResources.find(resource => resource.to === 'LICENSE')
+      expect(rootLicense).toBeDefined()
+      expect(readFileSync(rootLicense!.from)).toEqual(readFileSync(new URL('../../../LICENSE', import.meta.url)))
+      const thirdPartyNotices = config.extraResources.find(resource => resource.to === 'THIRD_PARTY_NOTICES.md')
+      expect(thirdPartyNotices).toBeDefined()
+      expect(readFileSync(thirdPartyNotices!.from)).toEqual(readFileSync(new URL('../../../THIRD_PARTY_NOTICES.md', import.meta.url)))
       const aboutIcon = config.extraResources.find(resource => resource.to === 'icon.png')
       expect(aboutIcon).toBeDefined()
       expect(readFileSync(aboutIcon!.from)).toEqual(readFileSync(new URL('../resources/icon-windows.png', import.meta.url)))
@@ -99,7 +105,7 @@ describe('installer preparation preserves application dependencies', () => {
       DSH_DESKTOP_TARGET_ARCH: 'x64',
       DSH_DESKTOP_UNSIGNED: '1',
     }, 'win32', 'x64')
-    expect(config.artifactName).toBe('dsh-multi-harness-${version}-${os}-${arch}-unsigned.${ext}')
+    expect(config.artifactName).toBe('dsh-mesh-${version}-${os}-${arch}-unsigned.${ext}')
   })
 
   it('packages every preload entry point the shell loads', async () => {

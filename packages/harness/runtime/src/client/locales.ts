@@ -7,7 +7,7 @@
 export const HARNESS_LOCALE_NS = 'harnessRuntime'
 
 export const en = {
-  'brand.name': 'DSH Multi Harness',
+  'brand.name': 'DSH Mesh',
   'chip.label': 'Harness',
   'chip.menuLabel': 'Select harness',
   'chip.switching': 'Switching harness…',
@@ -73,14 +73,14 @@ export const en = {
   'onboarding.title': 'Set up your agent harnesses',
   'onboarding.subtitle': 'Configure one or more agents to get started. You only need the agents you plan to use, and you can change these anytime in Settings.',
   'onboarding.skip': 'Skip for now',
-  'onboarding.done': 'Start using DSH Multi Harness',
+  'onboarding.done': 'Start using DSH Mesh',
   'onboarding.completing': 'Opening workspace…',
 } as const
 
 export type HarnessLocaleKey = keyof typeof en
 
 export const zh: Record<HarnessLocaleKey, string> = {
-  'brand.name': 'DSH Multi Harness',
+  'brand.name': 'DSH Mesh',
   'chip.label': '引擎',
   'chip.menuLabel': '选择 Agent 引擎',
   'chip.switching': '正在切换引擎…',

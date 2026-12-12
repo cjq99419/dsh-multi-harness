@@ -50,6 +50,30 @@
   white-space: nowrap;
 }
 
+.harnessIcon {
+  flex-shrink: 0;
+  display: inline-block;
+  vertical-align: middle;
+}
+
+.sessionRowIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+.hoverAgentRow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-secondary, var(--dsh-text-secondary, inherit));
+}
+
 .modelTrigger {
   display: inline-flex;
   align-items: center;

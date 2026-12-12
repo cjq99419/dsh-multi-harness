@@ -151,11 +151,29 @@ export interface HarnessSessionState {
   readonly metadata?: Readonly<Record<string, unknown>>
 }
 
+/** Stdio MCP server configuration injected into a harness session. */
+export interface HarnessMcpServerConfig {
+  /** Executable path or command name spawned by the harness. */
+  readonly command: string
+  /** Optional command-line arguments passed to the MCP server executable. */
+  readonly args?: readonly string[]
+  /** Optional environment variables passed to the MCP server process. */
+  readonly env?: Readonly<Record<string, string>>
+  /** When true, drivers with interactive approval hooks may auto-approve calls to this server's tools. */
+  readonly autoApprove?: boolean
+}
+
 /** Input for creating a fresh driver session. */
 export interface HarnessSessionCreate {
   readonly cwd: string
   readonly model?: HarnessModelSelection
   readonly permissionMode?: string
+  /** Optional per-session environment variables layered onto driver child processes. */
+  readonly env?: Readonly<Record<string, string>>
+  /** Optional stdio MCP servers exposed to the harness session outside tool sandboxes. */
+  readonly mcpServers?: Readonly<Record<string, HarnessMcpServerConfig>>
+  /** Optional short system instructions appended to the driver's native session prompt. */
+  readonly instructionsAppend?: string
   readonly metadata?: Readonly<Record<string, unknown>>
   readonly signal?: AbortSignal
 }
@@ -165,7 +183,45 @@ export interface HarnessSessionResume {
   readonly state: HarnessSessionState
   readonly model?: HarnessModelSelection
   readonly permissionMode?: string
+  /** Optional per-session environment variables layered onto driver child processes. */
+  readonly env?: Readonly<Record<string, string>>
+  /** Optional stdio MCP servers exposed to the harness session outside tool sandboxes. */
+  readonly mcpServers?: Readonly<Record<string, HarnessMcpServerConfig>>
+  /** Optional short system instructions appended to the driver's native session prompt. */
+  readonly instructionsAppend?: string
   readonly signal?: AbortSignal
+}
+
+/**
+ * Merge per-session environment overrides onto a driver's base environment.
+ * Prepends `PATH` entries cleanly without dropping existing directories.
+ *
+ * @param baseEnv - Driver-computed base environment map.
+ * @param sessionEnv - Optional per-session environment additions/overrides.
+ * @returns Merged environment record for child process spawning.
+ */
+export function mergeHarnessEnv(
+  baseEnv: Readonly<Record<string, string>>,
+  sessionEnv?: Readonly<Record<string, string>>,
+): Record<string, string> {
+  const merged: Record<string, string> = { ...baseEnv }
+  if (sessionEnv === undefined) return merged
+  const sep = typeof process !== 'undefined' && process.platform === 'win32' ? ';' : ':'
+  for (const [rawKey, value] of Object.entries(sessionEnv)) {
+    const key = rawKey.trim()
+    if (key === '' || value === '') continue
+    if (key === 'PATH') {
+      const incoming = value.split(sep).filter(Boolean)
+      const existing = (merged['PATH'] ?? '').split(sep).filter(Boolean)
+      const combined = [...incoming, ...existing.filter(entry => !incoming.includes(entry))]
+      if (combined.length > 0) {
+        merged['PATH'] = combined.join(sep)
+      }
+      continue
+    }
+    merged[key] = value
+  }
+  return merged
 }
 
 /** One user turn handed to a driver. */

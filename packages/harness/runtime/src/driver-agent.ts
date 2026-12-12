@@ -58,6 +58,7 @@ import {
   permissionModeFor,
 } from './permissions.ts'
 import type { HarnessSessionStore } from './store.ts'
+import type { SessionLaunchContext } from './types.ts'
 
 /** Projected state readers provided by {@link DriverAgentFactory}. */
 export interface DriverAgentProjections {
@@ -147,6 +148,7 @@ export class DriverAgent implements Agent {
     lastTurn: number,
     initialDriverSessionId: string | undefined,
     private readonly lifetimeSignal: AbortSignal,
+    private readonly resolveLaunchContext?: (cwd: string) => SessionLaunchContext | undefined,
   ) {
     this.dispatch = agentEvents(hostCtx, this)
     this.scope = createScope(hostCtx, this)
@@ -255,6 +257,16 @@ export class DriverAgent implements Agent {
     } while (activity !== this.activityDone)
   }
 
+  /** Release the underlying external driver session while idle, preserving listeners and resume state. */
+  async releaseDriver(): Promise<void> {
+    if (this.phase.kind !== 'idle') return
+    if (this.driverSessionId !== undefined && !this.driver.capabilities.resume) return
+    const live = this.driverSession
+    if (live === undefined) return
+    this.driverSession = undefined
+    await live.close()
+  }
+
   /** Close the underlying external driver session and listeners during teardown. */
   async closeDriver(): Promise<void> {
     this.stopPermissionListener()
@@ -359,6 +371,11 @@ export class DriverAgent implements Agent {
         ...(desiredModel.reasoningEffort === undefined ? {} : { reasoningEffort: desiredModel.reasoningEffort }),
       }
 
+    const launch = this.resolveLaunchContext?.(cwd)
+    const env = launch?.env
+    const mcpServers = launch?.mcpServers
+    const instructionsAppend = launch?.instructionsAppend
+
     const created = this.driverSessionId !== undefined
       ? await this.driver.resume({
         state: {
@@ -369,12 +386,18 @@ export class DriverAgent implements Agent {
         },
         ...(modelSelection === undefined ? {} : { model: modelSelection }),
         permissionMode: desiredMode,
+        ...(env === undefined ? {} : { env }),
+        ...(mcpServers === undefined ? {} : { mcpServers }),
+        ...(instructionsAppend === undefined ? {} : { instructionsAppend }),
         signal,
       })
       : await this.driver.create({
         cwd,
         ...(modelSelection === undefined ? {} : { model: modelSelection }),
         permissionMode: desiredMode,
+        ...(env === undefined ? {} : { env }),
+        ...(mcpServers === undefined ? {} : { mcpServers }),
+        ...(instructionsAppend === undefined ? {} : { instructionsAppend }),
         signal,
       })
 

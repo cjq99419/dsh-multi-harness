@@ -1,0 +1,41 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "lib/types",
+    "tsBuildInfoFile": "lib/tsconfig.host.tsbuildinfo"
+  },
+  "files": [
+    "src/index.ts",
+    "src/types.ts",
+    "src/store.ts",
+    "src/worktree.ts",
+    "src/guide.ts",
+    "src/reader.ts",
+    "src/socket-server.ts",
+    "src/ipc-client.ts",
+    "src/mcp-server.ts",
+    "src/cli.ts",
+    "src/standard-tools.ts"
+  ],
+  "references": [
+    { "path": "../../../vendor/cordis" },
+    { "path": "../../core/agent" },
+    { "path": "../../core/session" },
+    { "path": "../../core/system-prompt" },
+    { "path": "../../core/tools" },
+    { "path": "../../interaction/permission-presets" },
+    { "path": "../../interaction/user-approval" },
+    { "path": "../../llm/llm" },
+    { "path": "../../session/session-persistence" },
+    { "path": "../../session/session-projection" },
+    { "path": "../../storage/storage-domain" },
+    { "path": "../../typert/protocol" },
+    { "path": "../../typert/registry" },
+    { "path": "../../util/brand" },
+    { "path": "../../util/values" },
+    { "path": "../../workspace/workspace" },
+    { "path": "../interface" },
+    { "path": "../runtime/tsconfig.host.json" }
+  ]
+}

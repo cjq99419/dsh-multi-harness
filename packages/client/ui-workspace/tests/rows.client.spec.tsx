@@ -35,6 +35,7 @@ type RowSlotName =
   | 'sidebar.workspaces.session.row.action'
   | 'sidebar.session.row.trailing'
   | 'sidebar.session.row.leading'
+  | 'sidebar.session.row.identity'
   | 'sidebar.session.row.hover'
 type RowRenderSlot = PropsRenderSlots<RowSlotName>['renderSlot']
 type SessionNodeItemProps = ComponentProps<typeof SessionNodeItemComponent>
@@ -1401,14 +1402,15 @@ describe('session row decoration seats', () => {
     expect(renderSlot).toHaveBeenCalledWith('sidebar.session.row.leading', { sessionId: idle.id })
     // Priority replacement: the idle row shows the clock seat INSTEAD of a dot.
     expect(row.querySelector('[data-state]')).toBeNull()
-    // The seat sits in the leading 16px cell, before the clipped title: the
-    // cell is the row's first element, and the title follows the cell.
+    // The leading seat sits in the 16px cell, followed by the identity seat, then the clipped title.
     const assertPlacement = (): void => {
       const cell = screen.getByRole('treeitem')
         .querySelector('[data-seat="sidebar.session.row.leading"]')?.parentElement
       expect(cell?.previousElementSibling ?? null).toBeNull()
-      expect(cell?.nextElementSibling?.textContent).toBe('Idle Session')
-      expect(cell?.nextElementSibling?.nextElementSibling?.textContent).toBe('刚刚')
+      const identity = cell?.nextElementSibling
+      expect(identity?.querySelector('[data-seat="sidebar.session.row.identity"]')).toBeTruthy()
+      expect(identity?.nextElementSibling?.textContent).toBe('Idle Session')
+      expect(identity?.nextElementSibling?.nextElementSibling?.textContent).toBe('刚刚')
     }
     assertPlacement()
     // Rerender through the same row: the seat stays leading without the flat
@@ -1453,6 +1455,27 @@ describe('session row decoration seats', () => {
     const renderSlot = seatSpy()
     renderRow({ ...idle, blank: true }, renderSlot)
     expect(renderSlot).not.toHaveBeenCalledWith('sidebar.session.row.leading', expect.anything())
+  })
+
+  it.each<[string, SessionNode]>([
+    ['idle', idle],
+    ['running', { ...idle, running: true }],
+    ['waiting approval', { ...idle, pendingInteraction: 'approval' as const }],
+    ['completed unread', { ...idle, completed: true }],
+    ['archived', { ...idle, archived: true }],
+    ['archived active', { ...idle, archived: true, running: true }],
+  ])('always renders the identity seat on non-blank %s rows', (_label, node) => {
+    const renderSlot = seatSpy()
+    renderRow(node, renderSlot)
+    const row = screen.getByRole('treeitem')
+    expect(renderSlot).toHaveBeenCalledWith('sidebar.session.row.identity', { sessionId: node.id })
+    expect(row.querySelector('[data-seat="sidebar.session.row.identity"]')).toBeTruthy()
+  })
+
+  it('omits the identity seat on provisional blank rows', () => {
+    const renderSlot = seatSpy()
+    renderRow({ ...idle, blank: true }, renderSlot)
+    expect(renderSlot).not.toHaveBeenCalledWith('sidebar.session.row.identity', expect.anything())
   })
 
   it('renders the schedule section between the relative time and the trailing status line', () => {

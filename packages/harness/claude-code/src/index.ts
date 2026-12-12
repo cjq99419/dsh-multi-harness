@@ -31,6 +31,7 @@ import type {
   HarnessDriver,
   HarnessDriverConfig,
   HarnessEvent,
+  HarnessMcpServerConfig,
   HarnessModel,
   HarnessModelCatalog,
   HarnessModelSelection,
@@ -44,7 +45,7 @@ import type {
   HarnessTurnInput,
   HarnessUsageEvent,
 } from '@deepseek-ai/dsh-harness-interface'
-import { HARNESS_PROTOCOL_VERSION, fallbackHarnessTitle } from '@deepseek-ai/dsh-harness-interface'
+import { HARNESS_PROTOCOL_VERSION, fallbackHarnessTitle, mergeHarnessEnv } from '@deepseek-ai/dsh-harness-interface'
 
 const CLAUDE_DIRS = [join(homedir(), '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin']
 const DEFAULT_MODEL = 'default'
@@ -356,6 +357,9 @@ class ClaudeCodeSession implements HarnessSession {
   private readonly pending = new Map<string, PendingApproval>()
   private readonly resolveExecutable: () => string | undefined
   private readonly resolveConfig: () => HarnessDriverConfig
+  private readonly sessionEnv: Readonly<Record<string, string>> | undefined
+  private readonly mcpServers: Readonly<Record<string, HarnessMcpServerConfig>> | undefined
+  private readonly instructionsAppend: string | undefined
 
   constructor(
     sessionId: string,
@@ -363,12 +367,18 @@ class ClaudeCodeSession implements HarnessSession {
     resolveExecutable: () => string | undefined,
     resolveConfig: () => HarnessDriverConfig,
     started: boolean,
+    sessionEnv?: Readonly<Record<string, string>>,
+    instructionsAppend?: string,
+    mcpServers?: Readonly<Record<string, HarnessMcpServerConfig>>,
   ) {
     this.sessionId = sessionId
     this.current = state
     this.resolveExecutable = resolveExecutable
     this.resolveConfig = resolveConfig
     this.started = started
+    this.sessionEnv = sessionEnv
+    this.mcpServers = mcpServers
+    this.instructionsAppend = instructionsAppend?.trim() || undefined
   }
 
   get state(): HarnessSessionState {
@@ -473,6 +483,12 @@ class ClaudeCodeSession implements HarnessSession {
       if (this.current.permissionMode === 'bypassPermissions' && toolName !== 'AskUserQuestion') {
         return { behavior: 'allow', updatedInput: input }
       }
+      if (toolName.startsWith('mcp__')) {
+        const serverName = toolName.slice(5).split('__')[0]
+        if (serverName !== undefined && this.mcpServers?.[serverName]?.autoApprove === true) {
+          return { behavior: 'allow', updatedInput: input }
+        }
+      }
       const requestId = `approval-${randomUUID()}`
       const hasSuggestions = options.suggestions !== undefined && options.suggestions.length > 0 && toolName !== 'AskUserQuestion'
       const choices: readonly HarnessApprovalOption[] = [
@@ -525,7 +541,31 @@ class ClaudeCodeSession implements HarnessSession {
         includePartialMessages: true,
         persistSession: true,
         ...(executable === undefined ? {} : { pathToClaudeCodeExecutable: executable }),
-        env: claudeEnv(config),
+        ...(this.instructionsAppend === undefined
+          ? {}
+          : {
+            systemPrompt: {
+              type: 'preset' as const,
+              preset: 'claude_code' as const,
+              append: this.instructionsAppend,
+            },
+          }),
+        env: mergeHarnessEnv(claudeEnv(config), this.sessionEnv),
+        ...(this.mcpServers !== undefined && Object.keys(this.mcpServers).length > 0
+          ? {
+            mcpServers: Object.fromEntries(
+              Object.entries(this.mcpServers).map(([name, cfg]) => [
+                name,
+                {
+                  type: 'stdio' as const,
+                  command: cfg.command,
+                  ...(cfg.args === undefined ? {} : { args: [...cfg.args] }),
+                  ...(cfg.env === undefined ? {} : { env: { ...cfg.env } }),
+                },
+              ]),
+            ),
+          }
+          : {}),
         abortController: abort,
         canUseTool,
         ...(useResume ? { resume: sessionId } : { sessionId }),
@@ -692,24 +732,26 @@ export class ClaudeCodeDriver implements HarnessDriver {
     return { models, ...(fallback === undefined ? {} : { default: { model: fallback.id } }) }
   }
 
-  async create(input: HarnessSessionCreate): Promise<HarnessSession> {
+  create(input: HarnessSessionCreate): Promise<HarnessSession> {
     const sessionId = randomUUID()
-    const catalog = await this.models().catch(() => ({ models: [] as HarnessModel[], default: { model: DEFAULT_MODEL } }))
-    const model = input.model ?? catalog.default
+    const model = input.model ?? { model: DEFAULT_MODEL }
     const state: HarnessSessionState = {
       driverSessionId: sessionId,
       cwd: input.cwd,
-      ...(model === undefined ? {} : { model }),
+      model,
       permissionMode: input.permissionMode ?? 'default',
       ...(input.metadata === undefined ? {} : { metadata: input.metadata }),
     }
-    return new ClaudeCodeSession(
+    return Promise.resolve(new ClaudeCodeSession(
       sessionId,
       state,
       () => this.currentExecutable(),
       () => this.config,
       false,
-    )
+      input.env,
+      input.instructionsAppend,
+      input.mcpServers,
+    ))
   }
 
   async resume(input: HarnessSessionResume): Promise<HarnessSession> {
@@ -726,6 +768,9 @@ export class ClaudeCodeDriver implements HarnessDriver {
       () => this.currentExecutable(),
       () => this.config,
       true,
+      input.env,
+      input.instructionsAppend,
+      input.mcpServers,
     )
   }
 

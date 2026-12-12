@@ -1,53 +1,53 @@
 {
   "darwin:en-US": {
     "menu": [
-      { "label": "About DSH Multi Harness", "role": "about" },
+      { "label": "About DSH Mesh", "role": "about" },
       { "type": "separator" }
     ],
     "options": {
-      "applicationName": "DSH Multi Harness",
+      "applicationName": "DSH Mesh",
       "applicationVersion": "1.0.0",
       "version": "",
-      "copyright": "",
+      "copyright": "Based on DeepSeek Harness (Copyright © 2026 DeepSeek, MIT)",
       "iconPath": "<app icon>"
     }
   },
   "darwin:zh-CN": {
     "menu": [
-      { "label": "关于 DSH Multi Harness", "role": "about" },
+      { "label": "关于 DSH Mesh", "role": "about" },
       { "type": "separator" }
     ],
     "options": {
-      "applicationName": "DSH Multi Harness",
+      "applicationName": "DSH Mesh",
       "applicationVersion": "1.0.0",
       "version": "",
-      "copyright": "",
+      "copyright": "Based on DeepSeek Harness (Copyright © 2026 DeepSeek, MIT)",
       "iconPath": "<app icon>"
     }
   },
   "win32:zh-CN": {
     "menu": [
-      { "label": "关于 DSH Multi Harness" },
+      { "label": "关于 DSH Mesh" },
       { "type": "separator" }
     ],
     "options": {
-      "applicationName": "DSH Multi Harness",
+      "applicationName": "DSH Mesh",
       "applicationVersion": "1.0.0",
       "version": "",
-      "copyright": "",
+      "copyright": "Based on DeepSeek Harness (Copyright © 2026 DeepSeek, MIT)",
       "iconPath": "<app icon>"
     }
   },
   "win32:en-US": {
     "menu": [
-      { "label": "About DSH Multi Harness" },
+      { "label": "About DSH Mesh" },
       { "type": "separator" }
     ],
     "options": {
-      "applicationName": "DSH Multi Harness",
+      "applicationName": "DSH Mesh",
       "applicationVersion": "1.0.0",
       "version": "",
-      "copyright": "",
+      "copyright": "Based on DeepSeek Harness (Copyright © 2026 DeepSeek, MIT)",
       "iconPath": "<app icon>"
     }
   }

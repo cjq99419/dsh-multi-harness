@@ -14,7 +14,7 @@
  * are slot entries with their own behavior, so this component threads no
  * action callbacks and hosts no action surface.
  */
-import { type CSSProperties, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, type CSSProperties, type ReactNode, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import clsx from 'clsx'
 import { WorkspaceDialogs } from './WorkspaceDialogs.tsx'
 import {
@@ -32,15 +32,61 @@ import { workspaceDisplayTitle } from '@deepseek-ai/dsh-api-workspace-controller
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
 import type { WorkspaceBrowserProps } from '../contract/slots.ts'
+import type { SessionHierarchySnapshot } from '../navigation.ts'
 import type { ArchivedFilter, GroupNode, SessionNode, SessionOrderBy, SessionRowState } from '../tree.ts'
 import {
-  deriveFlat, deriveGroups, deriveSearchResults, orderByRecency, sessionSearchIndex, owningGroupKey, owningParentFolder,
+  deriveFlat, deriveGroups, deriveSearchResults, nestFlatSessions, nestSessionGroups,
+  orderByRecency, sessionSearchIndex, owningGroupKey, owningParentFolder,
   pinCurrentBlank, reconcileManualOrder, sessionMemberIds, UNGROUPED_KEY,
 } from '../tree.ts'
 import { ProjectRowItem, SearchResultItem, SessionNodeItem } from './Rows.tsx'
+import rowCss from './Rows.module.css'
 import { FLAT_SESSION_ORDER_KEY, type SessionGroupBy } from '../stores.ts'
 import { WorkspacePickFlow } from '../WorkspacePicker.tsx'
 import css from './WorkspaceBrowser.module.css'
+
+const EMPTY_HIERARCHY: SessionHierarchySnapshot = { enabled: false, parentByChild: {} }
+const EMPTY_CHILDREN: ReadonlyMap<SessionId, readonly SessionNode[]> = new Map()
+const EMPTY_ROOT_OF: ReadonlyMap<SessionId, SessionId> = new Map()
+
+function resolveAncestorId(
+  sessionId: SessionId,
+  hierarchy: SessionHierarchySnapshot,
+  list: SessionListState,
+): SessionId {
+  if (!hierarchy.enabled) return sessionId
+  const seen = new Set<SessionId>([sessionId])
+  let cursor = sessionId
+  let parent = hierarchy.parentByChild[cursor]
+  while (parent !== undefined && !seen.has(parent) && list.byId[parent] !== undefined) {
+    seen.add(parent)
+    cursor = parent
+    parent = hierarchy.parentByChild[cursor]
+  }
+  return cursor
+}
+
+function subtreeHasActive(
+  parentId: SessionId,
+  childrenByParent: ReadonlyMap<SessionId, readonly SessionNode[]>,
+  currentId: SessionId | undefined,
+): boolean {
+  const children = childrenByParent.get(parentId)
+  if (children === undefined || children.length === 0) return false
+  for (const child of children) {
+    if (
+      child.id === currentId
+      || child.running
+      || child.pendingInteraction !== undefined
+      || child.completed
+      || child.failed
+      || subtreeHasActive(child.id, childrenByParent, currentId)
+    ) {
+      return true
+    }
+  }
+  return false
+}
 
 /**
  * Column slide length (--ds-transition-duration-slow): rail-search focus waits it out —
@@ -259,6 +305,7 @@ type SessionTreeProps = Pick<
   | 'sidebar.workspaces.session.row.action'
   | 'sidebar.session.row.trailing'
   | 'sidebar.session.row.leading'
+  | 'sidebar.session.row.identity'
   | 'sidebar.session.row.hover'
 > & {
   shortcuts: readonly import('@deepseek-ai/dsh-client-shortcuts/client').ShortcutCatalogEntry[]
@@ -292,6 +339,12 @@ type SessionTreeProps = Pick<
   revealSessionId?: SessionId | undefined
   /** Acknowledge that the chosen Session row has been revealed. */
   onSessionRevealed: (sessionId: SessionId) => void
+  /** Registered parent-child session nesting snapshot. */
+  hierarchy: SessionHierarchySnapshot
+  /** User-collapsed coordinator Session ids when nesting is active. */
+  collapsedParents: ReadonlySet<SessionId>
+  /** Toggle one parent Session's nested child list. */
+  onToggleParentCollapsed: (parentId: SessionId) => void
 }
 
 /** The list-empty placeholder — a glyph over the text; the archived-only view names its filter and offers the way back. */
@@ -321,15 +374,13 @@ function SessionTree({
   nestWorkspaces, groupExpansion, setGroupExpanded,
   setSessionOrder, home, t,
   revealSessionId, onSessionRevealed, shortcuts,
+  hierarchy, collapsedParents, onToggleParentCollapsed,
 }: SessionTreeProps) {
   const panelActive = usePanelInfo(info => info.activePanelId !== null)
   const statuses = useSessionStatus(s => s)
   const current = panelActive
     ? undefined
     : Object.values(list.byId).find(session => (session.retainedBy.mainView ?? 0) > 0)?.id
-  const revealGroup = revealSessionId === undefined || !workspaceReady
-    ? undefined
-    : owningGroupKey(workspaces, revealSessionId)
   // Per-group raised watermarks; an absent key means the base watermark.
   const [storedWatermarks, setStoredWatermarks] = useState<Readonly<Record<string, number>>>({})
   // Advances on user-driven watermark changes so AnimatedRows settles them; automatic raises animate.
@@ -341,13 +392,6 @@ function SessionTree({
   const workspaceDropCommitted = useRef(false)
   const nativeDragActive = drag !== null || workspaceDrag !== null
   useNativeDragAcceptance(nativeDragActive)
-  const currentGroup = current === undefined || !workspaceReady
-    ? undefined
-    : owningGroupKey(workspaces, current)
-  useEffect(() => {
-    if (current === undefined || currentGroup === undefined || Object.hasOwn(groupExpansion, currentGroup)) return
-    setGroupExpanded(currentGroup, true)
-  }, [current, currentGroup, setGroupExpanded, groupExpansion])
   const parents = useMemo(() => {
     if (!nestWorkspaces) return new Map<string, WorkspaceId | undefined>()
     const keysByPath = new Map(workspaces.map(workspace => [workspace.path, workspace.workspaceId]))
@@ -357,6 +401,41 @@ function SessionTree({
       return [workspace.workspaceId, path === undefined ? undefined : keysByPath.get(path)]
     }))
   }, [nestWorkspaces, workspaces])
+  const expandedGroups = useMemo(() => {
+    const ancestorKeys = new Set<string | undefined>(parents.values())
+    return [...workspaces.map(workspace => workspace.workspaceId), UNGROUPED_KEY]
+      .filter(key => groupExpansion[key] ?? ancestorKeys.has(key))
+  }, [groupExpansion, parents, workspaces])
+  const rawGroups = useMemo(
+    () => deriveGroups(list, workspaces, rowState, statuses, {
+      expandedGroups,
+      ungroupedOrder: ungroupedSessionIds,
+    }),
+    [list, workspaces, rowState, statuses, expandedGroups, ungroupedSessionIds],
+  )
+  const nested = useMemo(
+    () => hierarchy.enabled
+      ? nestSessionGroups(rawGroups, hierarchy.parentByChild, current)
+      : { groups: rawGroups, childrenByParent: EMPTY_CHILDREN, rootOf: EMPTY_ROOT_OF },
+    [rawGroups, hierarchy, current],
+  )
+  const groups = nested.groups
+  const revealAncestor = revealSessionId === undefined
+    ? undefined
+    : (nested.rootOf.get(revealSessionId) ?? resolveAncestorId(revealSessionId, hierarchy, list))
+  const currentAncestor = current === undefined
+    ? undefined
+    : (nested.rootOf.get(current) ?? resolveAncestorId(current, hierarchy, list))
+  const revealGroup = revealAncestor === undefined || !workspaceReady
+    ? undefined
+    : owningGroupKey(workspaces, revealAncestor)
+  const currentGroup = currentAncestor === undefined || !workspaceReady
+    ? undefined
+    : owningGroupKey(workspaces, currentAncestor)
+  useEffect(() => {
+    if (currentAncestor === undefined || currentGroup === undefined || Object.hasOwn(groupExpansion, currentGroup)) return
+    setGroupExpanded(currentGroup, true)
+  }, [currentAncestor, currentGroup, setGroupExpanded, groupExpansion])
   const currentAncestors = useMemo(() => {
     const keys = new Set<string>()
     for (let key = currentGroup === undefined ? undefined : parents.get(currentGroup); key !== undefined; key = parents.get(key)) {
@@ -364,18 +443,6 @@ function SessionTree({
     }
     return keys
   }, [currentGroup, parents])
-  const expandedGroups = useMemo(() => {
-    const ancestorKeys = new Set<string | undefined>(parents.values())
-    return [...workspaces.map(workspace => workspace.workspaceId), UNGROUPED_KEY]
-      .filter(key => groupExpansion[key] ?? ancestorKeys.has(key))
-  }, [groupExpansion, parents, workspaces])
-  const groups = useMemo(
-    () => deriveGroups(list, workspaces, rowState, statuses, {
-      expandedGroups,
-      ungroupedOrder: ungroupedSessionIds,
-    }),
-    [list, workspaces, rowState, statuses, expandedGroups, ungroupedSessionIds],
-  )
   useEffect(() => {
     for (let key = revealGroup; key !== undefined; key = parents.get(key)) {
       if (groupExpansion[key] === false || (key === revealGroup && groupExpansion[key] !== true)) {
@@ -385,8 +452,8 @@ function SessionTree({
   }, [groupExpansion, parents, revealGroup, setGroupExpanded])
   const baselines = new Map(groups.map(group => [group.key, Math.max(SESSION_WATERMARK_BASE, requiredWatermark(
     group.sessions,
-    current,
-    group.key === revealGroup ? revealSessionId : undefined,
+    currentAncestor,
+    group.key === revealGroup ? revealAncestor : undefined,
   ))]))
   const foldedKeys = new Set(groups.filter(group => !group.expanded).map(group => group.key))
   const underFoldedAncestor = (key: string): boolean => {
@@ -480,7 +547,86 @@ function SessionTree({
     rowKeys.push(`workspace:${group.key}`)
     const childRows = group.expanded ? children.map(child => renderGroup(child, depth + 1)) : []
     const sessions = visible.rows
-    for (const node of sessions) rowKeys.push(`session:${node.id}`)
+    const renderSessionBranch = (node: SessionNode, nestDepth: number): ReactNode => {
+      rowKeys.push(`session:${node.id}`)
+      const directChildren = nested.childrenByParent.get(node.id)
+      const hasChildren = directChildren !== undefined && directChildren.length > 0
+      const expanded = hasChildren && !collapsedParents.has(node.id)
+      // Session drag stays at root rows within a browser-local account, and
+      // pinned rows reorder only within their leading pinned block.
+      const sameGroupDrag = nestDepth === 0 && drag !== null && drag.accountKey === group.key
+      const compatibleTarget = sameGroupDrag && drag.pinned === node.pinned
+      const normalizeHalf = (half: 'before' | 'after'): 'before' | 'after' =>
+        node.blank ? 'after' : half
+      const dragProps = nestDepth === 0
+        ? {
+          start: () => {
+            sessionDropCommitted.current = false
+            setDrag({ accountKey: group.key, sessionId: node.id, pinned: node.pinned, over: null })
+          },
+          active: compatibleTarget,
+          marker: sameGroupDrag && drag.over?.id === node.id ? drag.over.half : null,
+          hover: (half: 'before' | 'after') => {
+            /* v8 ignore next -- narrowing guard: Rows gates hover on `active`, which is false while the drag state is null. */
+            setDrag(d => (d === null ? d : {
+              ...d, over: { id: node.id, half: normalizeHalf(half) },
+            }))
+          },
+          drop: (half: 'before' | 'after') => {
+            /* v8 ignore next -- narrowing guard: Rows gates drop on `active`, which is false while the drag state is null. */
+            if (drag === null) return
+            commitSessionDrag(drag, { id: node.id, half: normalizeHalf(half) })
+          },
+          end: (claimed: boolean) => {
+            if (!claimed && drag?.over !== null && drag?.over !== undefined) commitSessionDrag(drag, drag.over)
+            else setDrag(null)
+            sessionDropCommitted.current = false
+          },
+        }
+        : undefined
+      const hiddenActive = hasChildren && !expanded
+        ? subtreeHasActive(node.id, nested.childrenByParent, current)
+        : false
+      const renderedChildren = expanded
+        ? directChildren.map(child => renderSessionBranch(child, nestDepth + 1))
+        : undefined
+      return (
+        <Fragment key={node.id}>
+          <SessionNodeItem
+            node={node}
+            currentId={current}
+            now={now}
+            onOpen={open}
+            onRenameRequest={onSessionRenameRequest}
+            renderSlot={renderSlot}
+            renderFactorySlot={renderFactorySlot} useContextMenu={useContextMenu}
+            useContextMenuTarget={useContextMenuTarget}
+            onReveal={node.id === revealSessionId && group.key === revealGroup
+              ? () => { onSessionRevealed(node.id) }
+              : undefined}
+            drag={dragProps}
+            home={home}
+            useSessionAccess={useSessionAccess}
+            nestedDepth={nestDepth}
+            nestedChildrenCount={hasChildren ? directChildren.length : undefined}
+            nestedExpanded={hasChildren ? expanded : undefined}
+            onToggleNestedChildren={hasChildren ? () => { onToggleParentCollapsed(node.id) } : undefined}
+            hasActiveHiddenChild={hiddenActive}
+            t={t}
+          />
+          {renderedChildren !== undefined && (
+            <div
+              className={rowCss.nestedSessionGroup}
+              role="group"
+              style={{ '--dsh-session-parent-indent': `${nestDepth * 16}px` } as CSSProperties}
+            >
+              {renderedChildren}
+            </div>
+          )}
+        </Fragment>
+      )
+    }
+    const renderedSessions = sessions.map(node => renderSessionBranch(node, 0))
     if (collapsed.hiddenCount > 0) rowKeys.push(`overflow:${group.key}`)
     const workspaceMarker = workspaceId !== undefined && workspaceDrag?.over?.id === workspaceId
       ? workspaceDrag.over.half
@@ -574,58 +720,7 @@ function SessionTree({
             {childRows}
           </div>
         )}
-        {sessions.map((node) => {
-        // Session drag never leaves its browser-local account, and pinned
-        // rows reorder only within their leading pinned block.
-          const sameGroupDrag = drag !== null && drag.accountKey === group.key
-          const compatibleTarget = sameGroupDrag && drag.pinned === node.pinned
-          const normalizeHalf = (half: 'before' | 'after'): 'before' | 'after' =>
-            node.blank ? 'after' : half
-          const dragProps = {
-            start: () => {
-              sessionDropCommitted.current = false
-              setDrag({ accountKey: group.key, sessionId: node.id, pinned: node.pinned, over: null })
-            },
-            active: compatibleTarget,
-            marker: sameGroupDrag && drag.over?.id === node.id ? drag.over.half : null,
-            hover: (half: 'before' | 'after') => {
-            /* v8 ignore next -- narrowing guard: Rows gates hover on `active`, which is false while the drag state is null. */
-              setDrag(d => (d === null ? d : {
-                ...d, over: { id: node.id, half: normalizeHalf(half) },
-              }))
-            },
-            drop: (half: 'before' | 'after') => {
-            /* v8 ignore next -- narrowing guard: Rows gates drop on `active`, which is false while the drag state is null. */
-              if (drag === null) return
-              commitSessionDrag(drag, { id: node.id, half: normalizeHalf(half) })
-            },
-            end: (claimed: boolean) => {
-              if (!claimed && drag?.over !== null && drag?.over !== undefined) commitSessionDrag(drag, drag.over)
-              else setDrag(null)
-              sessionDropCommitted.current = false
-            },
-          }
-          return (
-            <SessionNodeItem
-              key={node.id}
-              node={node}
-              currentId={current}
-              now={now}
-              onOpen={open}
-              onRenameRequest={onSessionRenameRequest}
-              renderSlot={renderSlot}
-              renderFactorySlot={renderFactorySlot} useContextMenu={useContextMenu}
-              useContextMenuTarget={useContextMenuTarget}
-              onReveal={node.id === revealSessionId && group.key === revealGroup
-                ? () => { onSessionRevealed(node.id) }
-                : undefined}
-              drag={dragProps}
-              home={home}
-              useSessionAccess={useSessionAccess}
-              t={t}
-            />
-          )
-        })}
+        {renderedSessions}
         {collapsed.hiddenCount > 0 && (
           <button
             type="button"
@@ -679,6 +774,7 @@ function FlatList({
   list, sessionIds, rowState, onLeaveArchivedOnly, useSessionStatus, useSessionAccess, open, onSessionRenameRequest,
   usePanelInfo, setSessionOrder, workspaceReady, animationResetKey,
   revealSessionId, onSessionRevealed, renderSlot, renderFactorySlot, useContextMenuTarget, useContextMenu, home, t,
+  hierarchy, collapsedParents, onToggleParentCollapsed,
 }: Pick<
   SessionTreeProps,
   | 'useSessionStatus'
@@ -697,16 +793,26 @@ function FlatList({
   | 'onLeaveArchivedOnly'
   | 'home'
   | 't'
+  | 'hierarchy'
+  | 'collapsedParents'
+  | 'onToggleParentCollapsed'
 > & {
   list: SessionListState
   sessionIds: readonly SessionId[]
 }) {
   const panelActive = usePanelInfo(info => info.activePanelId !== null)
   const statuses = useSessionStatus(s => s)
-  const rows = useMemo(
+  const rawRows = useMemo(
     () => deriveFlat(list, sessionIds, rowState, statuses),
     [list, sessionIds, rowState, statuses],
   )
+  const nested = useMemo(
+    () => hierarchy.enabled
+      ? nestFlatSessions(rawRows, hierarchy.parentByChild)
+      : { roots: rawRows, childrenByParent: EMPTY_CHILDREN, rootOf: EMPTY_ROOT_OF },
+    [rawRows, hierarchy],
+  )
+  const rows = nested.roots
   const [drag, setDrag] = useState<DragState | null>(null)
   const dropCommitted = useRef(false)
   useNativeDragAcceptance(drag !== null)
@@ -721,64 +827,95 @@ function FlatList({
     if (nextOrder !== undefined) setSessionOrder(FLAT_SESSION_ORDER_KEY, nextOrder)
   }
   const now = Date.now()
+  const rowKeys: string[] = rows.length === 0 ? ['empty'] : []
+  const renderFlatBranch = (node: SessionNode, nestDepth: number): ReactNode => {
+    rowKeys.push(`session:${node.id}`)
+    const directChildren = nested.childrenByParent.get(node.id)
+    const hasChildren = directChildren !== undefined && directChildren.length > 0
+    const expanded = hasChildren && !collapsedParents.has(node.id)
+    const active = nestDepth === 0 && drag !== null && drag.pinned === node.pinned
+    const normalizeHalf = (half: 'before' | 'after'): 'before' | 'after' =>
+      node.blank ? 'after' : half
+    const dragProps = nestDepth === 0
+      ? {
+        start: () => {
+          dropCommitted.current = false
+          setDrag({ accountKey: FLAT_SESSION_ORDER_KEY, sessionId: node.id, pinned: node.pinned, over: null })
+        },
+        active,
+        marker: active && drag.over?.id === node.id ? drag.over.half : null,
+        hover: (half: 'before' | 'after') => {
+          setDrag(current => current === null ? current : {
+            ...current, over: { id: node.id, half: normalizeHalf(half) },
+          })
+        },
+        drop: (half: 'before' | 'after') => {
+          if (drag !== null) commitDrag(drag, { id: node.id, half: normalizeHalf(half) })
+        },
+        end: (claimed: boolean) => {
+          if (!claimed && drag?.over !== null && drag?.over !== undefined) commitDrag(drag, drag.over)
+          else setDrag(null)
+          dropCommitted.current = false
+        },
+      }
+      : undefined
+    const hiddenActive = hasChildren && !expanded
+      ? subtreeHasActive(node.id, nested.childrenByParent, currentId)
+      : false
+    const renderedChildren = expanded
+      ? directChildren.map(child => renderFlatBranch(child, nestDepth + 1))
+      : undefined
+    return (
+      <Fragment key={node.id}>
+        <SessionNodeItem
+          node={node}
+          currentId={currentId}
+          now={now}
+          onOpen={open}
+          onRenameRequest={onSessionRenameRequest}
+          renderSlot={renderSlot}
+          renderFactorySlot={renderFactorySlot} useContextMenu={useContextMenu}
+          useContextMenuTarget={useContextMenuTarget}
+          onReveal={node.id === revealSessionId
+            ? () => { onSessionRevealed(node.id) }
+            : undefined}
+          useSessionAccess={useSessionAccess}
+          drag={dragProps}
+          home={home}
+          nestedDepth={nestDepth}
+          nestedChildrenCount={hasChildren ? directChildren.length : undefined}
+          nestedExpanded={hasChildren ? expanded : undefined}
+          onToggleNestedChildren={hasChildren ? () => { onToggleParentCollapsed(node.id) } : undefined}
+          hasActiveHiddenChild={hiddenActive}
+          t={t}
+        />
+        {renderedChildren !== undefined && (
+          <div
+            className={rowCss.nestedSessionGroup}
+            role="group"
+            style={{ '--dsh-session-parent-indent': `${nestDepth * 16}px` } as CSSProperties}
+          >
+            {renderedChildren}
+          </div>
+        )}
+      </Fragment>
+    )
+  }
+  const renderedRows = rows.map(node => renderFlatBranch(node, 0))
   return (
     <HoverCardGroup className={clsx(css.treeBody, css.wide)}>
       <AnimatedRows
         className={clsx(css.list, css.flatList)}
         role="tree"
         label={t('section.sessions')}
-        rowKeys={rows.length === 0 ? ['empty'] : rows.map(row => `session:${row.id}`)}
+        rowKeys={rowKeys}
         ready={list.phase === 'ready' && workspaceReady && drag === null}
         resetKey={animationResetKey}
       >
         {rows.length === 0 && (
           <EmptySessions rowState={rowState} onLeaveArchivedOnly={onLeaveArchivedOnly} t={t} />
         )}
-        {rows.map((node) => {
-          const active = drag !== null && drag.pinned === node.pinned
-          const normalizeHalf = (half: 'before' | 'after'): 'before' | 'after' =>
-            node.blank ? 'after' : half
-          return (
-            <SessionNodeItem
-              key={node.id}
-              node={node}
-              currentId={currentId}
-              now={now}
-              onOpen={open}
-              onRenameRequest={onSessionRenameRequest}
-              renderSlot={renderSlot}
-              renderFactorySlot={renderFactorySlot} useContextMenu={useContextMenu}
-              useContextMenuTarget={useContextMenuTarget}
-              onReveal={node.id === revealSessionId
-                ? () => { onSessionRevealed(node.id) }
-                : undefined}
-              useSessionAccess={useSessionAccess}
-              drag={{
-                start: () => {
-                  dropCommitted.current = false
-                  setDrag({ accountKey: FLAT_SESSION_ORDER_KEY, sessionId: node.id, pinned: node.pinned, over: null })
-                },
-                active,
-                marker: active && drag.over?.id === node.id ? drag.over.half : null,
-                hover: (half) => {
-                  setDrag(current => current === null ? current : {
-                    ...current, over: { id: node.id, half: normalizeHalf(half) },
-                  })
-                },
-                drop: (half) => {
-                  if (drag !== null) commitDrag(drag, { id: node.id, half: normalizeHalf(half) })
-                },
-                end: (claimed) => {
-                  if (!claimed && drag?.over !== null && drag?.over !== undefined) commitDrag(drag, drag.over)
-                  else setDrag(null)
-                  dropCommitted.current = false
-                },
-              }}
-              home={home}
-              t={t}
-            />
-          )
-        })}
+        {renderedRows}
       </AnimatedRows>
     </HoverCardGroup>
   )
@@ -797,6 +934,7 @@ function SearchResults({
   useSessionStatus,
   open,
   onUnarchive,
+  renderSlot,
   workspaces,
   archivedSessionIds,
   archivedFilter,
@@ -806,7 +944,8 @@ function SearchResults({
   usePanelInfo,
   useSessionAccess,
   t,
-}: Pick<WorkspaceBrowserProps, 'useSessions' | 'useSessionStatus' | 'open' | 't' | 'usePanelInfo' | 'useSessionAccess'> & {
+}: Pick<WorkspaceBrowserProps, 'useSessions' | 'useSessionStatus' | 'open' | 't' | 'usePanelInfo' | 'useSessionAccess'>
+& PropsRenderSlots<'sidebar.session.row.identity'> & {
   workspaces: readonly WorkspaceView[]
   archivedSessionIds: readonly SessionNode['id'][]
   /** Search matches follow the archived filter selected for the list. */
@@ -865,6 +1004,7 @@ function SearchResults({
               currentId={currentId}
               onOpen={open}
               onUnarchive={onUnarchive}
+              renderSlot={renderSlot}
               useSessionAccess={useSessionAccess}
               t={t}
             />
@@ -935,8 +1075,27 @@ export function WorkspaceBrowser({
   closeAddWorkspace,
   setDirectoryBusy,
   renderSlot, renderFactorySlot, useContextMenuTarget, useContextMenu,
+  sessionHierarchy,
   t,
 }: WorkspaceBrowserProps) {
+  const subscribeHierarchy = useCallback(
+    (onStoreChange: () => void) => sessionHierarchy === undefined ? () => {} : sessionHierarchy.subscribe(onStoreChange),
+    [sessionHierarchy],
+  )
+  const getHierarchySnapshot = useCallback(
+    () => sessionHierarchy === undefined ? EMPTY_HIERARCHY : sessionHierarchy.getSnapshot(),
+    [sessionHierarchy],
+  )
+  const hierarchy = useSyncExternalStore(subscribeHierarchy, getHierarchySnapshot, getHierarchySnapshot)
+  const [collapsedParents, setCollapsedParents] = useState<ReadonlySet<SessionId>>(() => new Set())
+  const toggleParentCollapsed = useCallback((parentId: SessionId): void => {
+    setCollapsedParents((prev) => {
+      const next = new Set(prev)
+      if (next.has(parentId)) next.delete(parentId)
+      else next.add(parentId)
+      return next
+    })
+  }, [])
   const home = useHostInfo(info => info.home)
   const shortcuts = useShortcuts(rows => rows)
   const searchShortcut = shortcuts.find(row => row.id === 'session.search')
@@ -1104,6 +1263,30 @@ export function WorkspaceBrowser({
     setSearchExpanded(expanded)
   }
   const [revealSessionId, setRevealSessionId] = useState<SessionId | undefined>(undefined)
+  useEffect(() => {
+    if (!hierarchy.enabled) return
+    const focusIds = [mainSessionId, revealSessionId].filter((id): id is SessionId => id !== undefined)
+    if (focusIds.length === 0) return
+    const toExpand = new Set<SessionId>()
+    for (const focusId of focusIds) {
+      const seen = new Set<SessionId>([focusId])
+      let parent = hierarchy.parentByChild[focusId]
+      while (parent !== undefined && !seen.has(parent)) {
+        seen.add(parent)
+        toExpand.add(parent)
+        parent = hierarchy.parentByChild[parent]
+      }
+    }
+    if (toExpand.size === 0) return
+    setCollapsedParents((prev) => {
+      let changed = false
+      const next = new Set(prev)
+      for (const id of toExpand) {
+        if (next.delete(id)) changed = true
+      }
+      return changed ? next : prev
+    })
+  }, [hierarchy, mainSessionId, revealSessionId])
   const normalizedQuery = sanitizeSearchQuery(query).trim()
   const [remoteSearch, setRemoteSearch] = useState<RemoteSearchState>({
     query: '',
@@ -1374,6 +1557,7 @@ export function WorkspaceBrowser({
               useSessionStatus={useSessionStatus}
               open={openSearchResult}
               onUnarchive={onSessionUnarchive}
+              renderSlot={renderSlot}
               workspaces={workspaces}
               archivedSessionIds={archivedSessionIds}
               archivedFilter={archivedFilter}
@@ -1393,7 +1577,7 @@ export function WorkspaceBrowser({
                 rowState={rowState}
                 onLeaveArchivedOnly={leaveArchivedOnly}
                 workspaceReady={workspaceReady}
-                animationResetKey={`${groupBy}/${orderBy}/${archivedFilter}`}
+                animationResetKey={`${groupBy}/${orderBy}/${archivedFilter}/${hierarchy.enabled}`}
                 useSessionStatus={useSessionStatus}
                 open={guardedOpen}
                 onSessionRenameRequest={requestSessionRename}
@@ -1403,6 +1587,9 @@ export function WorkspaceBrowser({
                 setSessionOrder={saveSessionOrder}
                 revealSessionId={revealSessionId}
                 onSessionRevealed={acknowledgeSessionReveal}
+                hierarchy={hierarchy}
+                collapsedParents={collapsedParents}
+                onToggleParentCollapsed={toggleParentCollapsed}
                 home={home}
                 t={t}
               />
@@ -1423,7 +1610,7 @@ export function WorkspaceBrowser({
                 ungroupedSessionIds={orderedUngroupedSessionIds}
                 workspaceReady={workspaceReady}
                 nestWorkspaces={groupBy === 'workspace-tree'}
-                animationResetKey={`${groupBy}/${orderBy}/${archivedFilter}`}
+                animationResetKey={`${groupBy}/${orderBy}/${archivedFilter}/${hierarchy.enabled}`}
                 groupExpansion={groupExpansion}
                 setGroupExpanded={actions.setGroupExpanded}
                 setSessionOrder={saveSessionOrder}
@@ -1434,6 +1621,9 @@ export function WorkspaceBrowser({
                 insertWorkspaceBefore={insertWorkspaceBefore}
                 revealSessionId={revealSessionId}
                 onSessionRevealed={acknowledgeSessionReveal}
+                hierarchy={hierarchy}
+                collapsedParents={collapsedParents}
+                onToggleParentCollapsed={toggleParentCollapsed}
                 home={home}
                 t={t}
               />

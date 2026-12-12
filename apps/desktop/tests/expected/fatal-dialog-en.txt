@@ -1,4 +1,4 @@
-DSH Multi Harness is unavailable
+DSH Mesh is unavailable
 The application could not start or stopped unexpectedly.
 Desktop Host failed
 Plugin initialization failed

@@ -1,12 +1,12 @@
 <div align="center">
 
-<img src="apps/desktop/resources/icon.svg" alt="DSH Multi Harness Logo" width="112" height="112" />
+<img src="apps/desktop/resources/icon.svg" alt="DSH Mesh Logo" width="112" height="112" />
 
-# DSH Multi Harness
+# DSH Mesh
 
-**One Workspace, Every Agent · 一处驾驭多引擎**
+**Multi-engine agent workspace and delegation mesh built on DeepSeek Harness.**
 
-[![Release](https://img.shields.io/github/v/release/cjq99419/dsh-multi-harness?include_prereleases&style=flat-square&color=7564FF&label=Release)](https://github.com/cjq99419/dsh-multi-harness/releases/latest) [![macOS arm64 DMG](https://img.shields.io/badge/macOS_Apple_Silicon-DMG_Installer-252050?style=flat-square&logo=apple&logoColor=white)](https://github.com/cjq99419/dsh-multi-harness/releases/latest) [![Engines](https://img.shields.io/badge/Agents-Claude_Code_%7C_Codex_%7C_Antigravity_%7C_DSH-6451EB?style=flat-square)](#engine-matrix) [![Architecture](https://img.shields.io/badge/Architecture-Cordis_%C2%B7_Single_Kernel_Seam-0ea5e9?style=flat-square)](#architecture) [![License](https://img.shields.io/badge/License-MIT-22c55e?style=flat-square)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/cjq99419/dsh-mesh?include_prereleases&style=flat-square&color=7564FF&label=Release)](https://github.com/cjq99419/dsh-mesh/releases/latest) [![macOS arm64 DMG](https://img.shields.io/badge/macOS_Apple_Silicon-DMG_Installer-252050?style=flat-square&logo=apple&logoColor=white)](https://github.com/cjq99419/dsh-mesh/releases/latest) [![Engines](https://img.shields.io/badge/Agents-Claude_Code_%7C_Codex_%7C_Antigravity_%7C_DSH-6451EB?style=flat-square)](#engine-matrix) [![Architecture](https://img.shields.io/badge/Architecture-Cordis_%C2%B7_Single_Kernel_Seam-0ea5e9?style=flat-square)](#architecture) [![License](https://img.shields.io/badge/License-MIT-22c55e?style=flat-square)](LICENSE)
 
 [Highlights](#highlights) · [Architecture](#architecture) · [Turn Lifecycle](#turn-lifecycle) · [Engine Matrix](#engine-matrix) · [Quick Start](#run) · [Packages](#package-map)
 
@@ -14,7 +14,7 @@
 
 English | [中文](README.zh.md)
 
-DSH Multi Harness (`dsh-multi-harness`) is an unofficial community fork of [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`) that keeps the native full-plugin Chat UI, workspaces, and durable session engine while mounting independent **Claude Code**, **Codex**, and **Antigravity (`agy`)** drivers through a **single kernel seam plus standalone Cordis plugins**. See [MULTI_HARNESS.md](MULTI_HARNESS.md) for architectural notes and protocol details.
+DSH Mesh (`dsh-mesh`) is an unofficial community fork of [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`) that keeps the native full-plugin Chat UI, workspaces, and durable session engine while mounting independent **Claude Code**, **Codex**, and **Antigravity (`agy`)** drivers through a **single kernel seam plus standalone Cordis plugins**. See [MULTI_HARNESS.md](MULTI_HARNESS.md) for architectural notes and protocol details.
 
 Like upstream DeepSeek Harness, it is built on an **everything-is-a-plugin** architecture powered by [Cordis](https://github.com/cordiverse/cordis), whose design is described in [_A Programming Paradigm for Spatiotemporal Composability_](https://arxiv.org/abs/2608.25512). Upstream documentation lives at [DeepSeek Harness Docs](https://deepseek-harness.github.io/deepseek-harness/).
 
@@ -34,7 +34,7 @@ Like upstream DeepSeek Harness, it is built on an **everything-is-a-plugin** arc
 
 ## 🏗️ System Architecture
 
-DSH Multi Harness follows a **minimal kernel seam + pure plugin multi-harness runtime** design: every external agent keeps its own loop, prompt, context, and native tools as a black box, speaking only the generic `HarnessDriver` / `HarnessEvent` protocol to the DSH kernel and UI.
+DSH Mesh follows a **minimal kernel seam + pure plugin multi-harness runtime** design: every external agent keeps its own loop, prompt, context, and native tools as a black box, speaking only the generic `HarnessDriver` / `HarnessEvent` protocol to the DSH kernel and UI.
 
 ```mermaid
 flowchart TB
@@ -207,7 +207,7 @@ flowchart LR
 
 ## 🛡️ Status and safety
 
-DSH Multi Harness is ready for daily multi-harness workflows across **Claude Code**, **Codex**, **Antigravity**, and **DSH (Standard)**, with full streaming, tool execution, permission modes, attachment forwarding, and cross-restart session persistence. Because upstream DeepSeek Harness is currently on `0.2.x` pre-stable APIs, internal plugin interfaces may still evolve as upstream advances.
+DSH Mesh is ready for daily multi-harness workflows across **Claude Code**, **Codex**, **Antigravity**, and **DSH (Standard)**, with full streaming, tool execution, permission modes, attachment forwarding, and cross-restart session persistence. Because upstream DeepSeek Harness is currently on `0.2.x` pre-stable APIs, internal plugin interfaces may still evolve as upstream advances.
 
 Review the [safety notice](SAFETY.md) before running the project.
 
@@ -217,12 +217,12 @@ Review the [safety notice](SAFETY.md) before running the project.
 
 ### Download Desktop Installer (Recommended)
 
-Download the latest macOS (Apple Silicon / `arm64`) `.dmg` directly from [GitHub Releases](https://github.com/cjq99419/dsh-multi-harness/releases/latest) — it bundles the complete Node, pnpm, Web, Office runtime, and unpacked Codex binary so you can drag **DSH Multi Harness.app** into **Applications** and run immediately.
+Download the latest macOS (Apple Silicon / `arm64`) `.dmg` directly from [GitHub Releases](https://github.com/cjq99419/dsh-mesh/releases/latest) — it bundles the complete Node, pnpm, Web, Office runtime, and unpacked Codex binary so you can drag **DSH Mesh.app** into **Applications** and run immediately.
 
 Because community builds are ad-hoc signed without Apple notarization, run this command once after copying the app to `/Applications` to clear the macOS Gatekeeper quarantine flag:
 
 ```sh
-xattr -dr com.apple.quarantine "/Applications/DSH Multi Harness.app"
+xattr -dr com.apple.quarantine "/Applications/DSH Mesh.app"
 ```
 
 The desktop app stores its profiles and sessions under `~/.dsh-multi` by default so it stays isolated from an official `~/.dsh` installation, and launches with the multi-agent setup wizard on first run.
@@ -243,8 +243,8 @@ Prerequisites:
 To run the Web UI from a repository checkout:
 
 ```sh
-git clone https://github.com/cjq99419/dsh-multi-harness.git
-cd dsh-multi-harness
+git clone https://github.com/cjq99419/dsh-mesh.git
+cd dsh-mesh
 pnpm install
 pnpm run build
 pnpm dsh web
@@ -252,7 +252,7 @@ pnpm dsh web
 
 `pnpm run build` prepares the repository artifacts. `pnpm dsh web` uses those built artifacts without rebuilding, starts the Web UI at `http://127.0.0.1:3080` by default, prints a signed `http://127.0.0.1:<port>/?token=...` entry URL to stdout, and opens it in the default browser for a local launch. Pass `--no-open` to run the server without opening a browser and open the printed `?token=...` URL (bare `/` returns HTTP 401 until authenticated). See [Web UI guide](docs/user/guide/index.md).
 
-To launch or package the desktop app (`DSH Multi Harness`):
+To launch or package the desktop app (`DSH Mesh`):
 
 ```sh
 pnpm run dev:desktop
